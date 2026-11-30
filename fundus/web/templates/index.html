@@ -1,12 +1,30 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="vw">
-<div class="search-head">
-  <h2>Übersicht</h2>
-  <div class="actions">{% if rows | length > 1 %}<button type="button" class="btn small ghost" id="order-toggle">Ordnen</button>{% endif %}<a class="btn small" href="/neue-suche">＋ Neue Suche</a></div>
-</div>
 {% set bad = health | selectattr('state', 'in', ['bad', 'zero']) | list %}
-<a class="health-line" href="/settings">{{ health | length }} Plattformen{% if bad %} · <b>{{ bad | length }} mit Hinweis</b>{% else %} · alle liefern{% endif %} ›</a>
+<div class="card hero-card">
+  <div class="hero-top">
+    <span class="hero-eyebrow">Übersicht</span>
+    <a class="hero-eyebrow" style="text-decoration:none" href="/settings#plattformen">{{ health | length }} Plattformen{% if bad %} · <b>{{ bad | length }} Hinweis{{ 'e' if bad | length > 1 }}</b>{% else %} · alle aktiv{% endif %} ›</a>
+  </div>
+  <div class="hero-main">
+    <div>
+      <div class="hero-total tnum">
+        {{ rows | length }} {{ 'Suche' if rows | length == 1 else 'Suchen' }} · {{ total_open }} Angebote
+        {% if total_unseen %}<span class="pill new">{{ total_unseen }} neu</span>{% endif %}
+      </div>
+      <div class="hero-sub">
+        {% if runs %}<span>Letzter Lauf {{ runs[0].started_at | ago }}</span>{% else %}<span>Noch kein Scan gelaufen</span>{% endif %}
+        {% if next_runs %}<span>· nächster {{ next_runs[0] | clock }}</span>{% endif %}
+      </div>
+    </div>
+    <div class="hero-actions">
+      {% if rows | length > 1 %}<button type="button" class="btn small ghost" id="order-toggle">Ordnen</button>{% endif %}
+      {% if not is_app %}<a class="btn small" href="/neue-suche">＋ Neue Suche</a>{% endif %}
+    </div>
+  </div>
+</div>
+
 {% if not rows %}
   <p class="empty">Noch keine Suche. <a href="/neue-suche">Neue Suche anlegen</a></p>
 {% endif %}

@@ -1,37 +1,72 @@
 {% extends "base.html" %}
-{% block title %}Einstellungen – fundus{% endblock %}
+{% block title %}Setup – fundus{% endblock %}
 {% block content %}
-<section class="grid-2">
+<section class="setup-grid">
   <div>
-    <h2>Plattformen</h2>
-    <ul class="sources">
-      {% for s in sources %}{% include "_source.html" %}{% endfor %}
-    </ul>
-  </div>
-  <div>
-    <h2>Benachrichtigung</h2>
-    {% if app_active %}<p class="small" style="margin-top:-4px">📱 Meldungen kommen über die <b>fundus-App</b> (zuletzt nachgefragt {{ app_seen | ago }}){% if not cfg.ntfy.enabled %} · ntfy ist aus{% endif %}.</p>
-    {% else %}<p class="muted small" style="margin-top:-4px">Die fundus-App hat sich noch nicht gemeldet.</p>{% endif %}
+    {# ==================== TIER 1: ALLTAG ==================== #}
+    <div class="setup-head">
+      <span class="section-label">Alltag · Darstellung</span>
+    </div>
     <div class="card">
-      <form method="post" action="/settings/ntfy" class="stack">
-        <label>Topic <input name="topic" value="{{ cfg.ntfy.topic }}" placeholder="z.B. fundus-fabio-8f3k2" autocomplete="off"></label>
-        <label>Server <input name="server" value="{{ cfg.ntfy.server }}"></label>
-        <label>Token (nur bei geschütztem Server) <input name="token" value="{{ cfg.ntfy.token }}" autocomplete="off"></label>
-        <div><button class="btn small">Speichern</button>
-        {% if saved == 'ntfy' %}<span class="ok small">gespeichert</span>{% endif %}</div>
-      </form>
-      {% if cfg.ntfy.topic %}
-        <form method="post" action="/ntfy/test" class="inline"><button class="btn small ghost">Testmeldung senden</button></form>
-        {% if test == 'ok' %}<span class="ok small">gesendet</span>{% elif test == 'fail' %}<span class="warn small">fehlgeschlagen – Log prüfen</span>{% endif %}
-      {% endif %}
-      <p class="muted small">In der ntfy-App dasselbe Topic abonnieren. Bis {{ cfg.ntfy.max_per_search }} Treffer pro Suche einzeln, darüber eine Sammelmeldung.</p>
+      <div class="setup-row">
+        <div>
+          <div class="title">OLED Dark Mode</div>
+          <div class="sub">Tiefes Anthrazit (#0B0B0C) &amp; Off-White</div>
+        </div>
+        <button type="button" id="oled-switch" class="switch" aria-pressed="false" title="OLED Dark Mode umschalten"><span></span></button>
+      </div>
+      <hr class="setup-divider">
+      <div class="setup-row">
+        <div>
+          <div class="title">System-Darstellung folgen</div>
+          <div class="sub" id="theme-mode-hint">Folgt den Geräteeinstellungen</div>
+        </div>
+        <button type="button" id="theme-auto-btn" class="btn small ghost">Auto</button>
+      </div>
     </div>
 
-    <h2>Wann benachrichtigen</h2>
+    <div class="setup-head">
+      <span class="section-label">App-Aktualisierung</span>
+      <span class="ver tnum" id="app-installed-ver">v{{ app_version_name }}</span>
+    </div>
+    <div class="card" id="app-update-card">
+      <div id="android-updater-box" hidden>
+        <div class="setup-row">
+          <div>
+            <div class="title">Automatisch aktualisieren</div>
+            <div class="sub">Lädt neue Versionen im Hintergrund &amp; startet den Installer</div>
+          </div>
+          <button type="button" id="auto-update-switch" class="switch on" aria-pressed="true" title="Automatische Updates"><span></span></button>
+        </div>
+        <div id="update-available-box" hidden>
+          <hr class="setup-divider">
+          <div class="title" id="update-available-title">Neue Version verfügbar</div>
+          <div class="update-notes" id="update-available-notes"></div>
+        </div>
+        <div class="setup-actions">
+          <button type="button" id="check-update-btn" class="btn small outlined">Nach Updates suchen</button>
+          <button type="button" id="install-update-btn" class="btn small" hidden>Aktualisieren</button>
+        </div>
+        <hr class="setup-divider">
+      </div>
+      <div class="setup-row">
+        <div>
+          <div class="title">fundus Android APK (v{{ app_version_name }})</div>
+          <div class="sub">{% if apk_info.available %}{{ (apk_info.size_bytes / 1024) | round(0) | int }} KB · Direkt auf dem Pixel installieren{% else %}Noch keine APK gebaut (android/build-android.sh){% endif %}</div>
+        </div>
+        <a href="/app.apk" class="btn small ghost">APK laden</a>
+      </div>
+    </div>
+
+    <div class="setup-head">
+      <span class="section-label">Benachrichtigungen</span>
+    </div>
     <div class="card">
+      {% if app_active %}<p class="small" style="margin:0 0 12px">📱 Meldungen kommen über die <b>fundus-App</b> (zuletzt nachgefragt {{ app_seen | ago }}){% if not cfg.ntfy.enabled %} · ntfy ist aus{% endif %}.</p>
+      {% else %}<p class="muted small" style="margin:0 0 12px">Die fundus-App hat sich noch nicht gemeldet.</p>{% endif %}
       <form method="post" action="/settings/notify" class="stack">
         <label class="check"><input type="checkbox" name="on_new" {{ 'checked' if cfg.ntfy.on_new }}> <b>Neues Angebot gefunden</b> – Meldung nach jedem Scan</label>
-        <label class="check"><input type="checkbox" name="weekly" {{ 'checked' if cfg.ntfy.weekly }}> <b>Wochenübersicht</b> – eine Liste der Suchen mit Anzahl neuer Treffer</label>
+        <label class="check"><input type="checkbox" name="weekly" {{ 'checked' if cfg.ntfy.weekly }}> <b>Wochenübersicht</b> – Liste der Suchen mit Anzahl neuer Treffer</label>
         <div class="row">
           <label>Wochentag <select name="weekly_day">
             {% for k, v in weekdays %}<option value="{{ k }}" {{ 'selected' if cfg.ntfy.weekly_day == k }}>{{ v }}</option>{% endfor %}
@@ -49,7 +84,7 @@
           </tr>
           {% endfor %}
         </table>
-        <p class="muted small">Haken = aktiv, kein Haken = passiv (Treffer erscheinen weiterhin hier in der App).</p>
+        <p class="muted small" style="margin:2px 0">Haken = aktiv, kein Haken = passiv (Treffer erscheinen weiterhin hier in der App).</p>
         {% endif %}
         <div><button class="btn small">Speichern</button>
         {% if saved == 'notify' %}<span class="ok small">gespeichert</span>{% elif saved == 'notify-error' %}<span class="warn small">Ungültige Uhrzeit – Format HH:MM</span>{% endif %}</div>
@@ -58,34 +93,26 @@
       <form method="post" action="/ntfy/weekly" class="inline"><button class="btn small ghost">Wochenübersicht jetzt senden</button></form>
       {% endif %}
     </div>
+  </div>
 
-    <h2>eBay-Schlüssel</h2>
-    <div class="card">
-      <form method="post" action="/settings/ebay" class="stack">
-        <label>App ID <input name="app_id" value="{{ cfg.ebay.app_id }}" autocomplete="off"></label>
-        <label>Cert ID <input name="cert_id" value="{{ cfg.ebay.cert_id }}" autocomplete="off"></label>
-        <div><button class="btn small">Speichern</button>
-        {% if saved == 'ebay' %}<span class="ok small">gespeichert</span>{% endif %}</div>
-      </form>
-      <p class="muted small">Kostenlos auf developer.ebay.com → Application Keys → Production. Ohne Schlüssel bleibt eBay aus.</p>
+  <div>
+    {# ==================== TIER 2: PLATTFORMEN ==================== #}
+    <div class="setup-head" id="plattformen">
+      <span class="section-label">Plattformen</span>
     </div>
+    <ul class="sources">
+      {% for s in sources %}{% include "_source.html" %}{% endfor %}
+    </ul>
 
-    <h2>KI-Auswertung (Gemini)</h2>
-    <div class="card">
-      <form method="post" action="/settings/ai" class="stack">
-        <label>Gemini API Key <input name="gemini_api_key" type="password" value="{{ cfg.ai.gemini_api_key }}" autocomplete="off"></label>
-        <div><button class="btn small">Speichern</button>
-        {% if saved == 'ai' %}<span class="ok small">gespeichert</span>{% endif %}</div>
-      </form>
-      <p class="muted small">Kostenlos im <a href="https://aistudio.google.com/app/apikey" target="_blank">Google AI Studio</a>. Damit werden Inserate gefiltert und nach Relevanz (S/A/B/C) bewertet.</p>
+    {# ==================== TIER 3: TECHNIK & ERWEITERT ==================== #}
+    <div class="setup-head">
+      <span class="section-label">Technik · Zeitplan</span>
     </div>
-
-    <h2>Zeitplan</h2>
     <div class="card">
       <form method="post" action="/settings/schedule" class="stack">
         <label>Uhrzeiten (kommagetrennt, 24 h) <input name="times" value="{{ cfg.schedule.times | join(', ') }}" placeholder="07:40, 18:20"></label>
         <label>Zufallsversatz ± Minuten <input name="jitter_minutes" type="number" min="0" max="120" value="{{ cfg.schedule.jitter_minutes }}"></label>
-        <label>Nach manuellem Start Zeitplan für diese Suche pausieren (Stunden, 0 = nie) <input name="pause_after_manual_hours" type="number" min="0" max="48" step="0.5" value="{{ cfg.schedule.pause_after_manual_hours }}"></label>
+        <label>Nach manuellem Start Zeitplan pausieren (Stunden, 0 = nie) <input name="pause_after_manual_hours" type="number" min="0" max="48" step="0.5" value="{{ cfg.schedule.pause_after_manual_hours }}"></label>
         <div><button class="btn small">Speichern</button>
         {% if saved == 'schedule' %}<span class="ok small">gespeichert</span>{% elif saved == 'schedule-error' %}<span class="warn small">Ungültige Uhrzeit – Format HH:MM</span>{% endif %}</div>
       </form>
@@ -95,13 +122,136 @@
       Ricardo nur die Suchseite, mit 60 s Abstand. Nach einer Sperre ruht eine Plattform 1 h, dann 2, 4 … bis 24 h.</p></details>
     </div>
 
-    <h2>Letzte Läufe</h2>
-    <table class="runs">
-      {% for r in runs %}
-      <tr><td>{{ r.started_at | ago }}</td><td>{{ r.trigger }}</td><td>{{ r.new_hits if r.new_hits is not none else '…' }} neu</td>
-          <td>{% if r.errors %}<span class="warn">{{ r.errors }} Fehler</span>{% endif %}</td></tr>
-      {% else %}<tr><td class="muted">noch keine</td></tr>{% endfor %}
-    </table>
+    <div class="setup-head">
+      <span class="section-label">Schlüssel &amp; Protokoll</span>
+    </div>
+    <details class="card"{{ ' open' if saved == 'ai' }}>
+      <summary>KI-Auswertung (Gemini) {% if saved == 'ai' %}<span class="ok small">gespeichert</span>{% endif %}</summary>
+      <form method="post" action="/settings/ai" class="stack">
+        <label>Gemini API Key <input name="gemini_api_key" type="password" value="{{ cfg.ai.gemini_api_key }}" autocomplete="off"></label>
+        <div><button class="btn small">Speichern</button></div>
+      </form>
+      <p class="muted small" style="margin:6px 0 0">Kostenlos im <a href="https://aistudio.google.com/app/apikey" target="_blank">Google AI Studio</a>. Damit werden Inserate gefiltert und nach Relevanz (S/A/B/C) bewertet.</p>
+    </details>
+
+    <details class="card"{{ ' open' if saved == 'ebay' }}>
+      <summary>eBay-Schlüssel {% if saved == 'ebay' %}<span class="ok small">gespeichert</span>{% endif %}</summary>
+      <form method="post" action="/settings/ebay" class="stack">
+        <label>App ID <input name="app_id" value="{{ cfg.ebay.app_id }}" autocomplete="off"></label>
+        <label>Cert ID <input name="cert_id" value="{{ cfg.ebay.cert_id }}" autocomplete="off"></label>
+        <div><button class="btn small">Speichern</button></div>
+      </form>
+      <p class="muted small" style="margin:6px 0 0">Kostenlos auf developer.ebay.com → Application Keys → Production. Ohne Schlüssel bleibt eBay aus.</p>
+    </details>
+
+    <details class="card"{{ ' open' if saved == 'ntfy' or test }}>
+      <summary>ntfy (Fallback-Push) {% if saved == 'ntfy' %}<span class="ok small">gespeichert</span>{% endif %}</summary>
+      <form method="post" action="/settings/ntfy" class="stack">
+        <label>Topic <input name="topic" value="{{ cfg.ntfy.topic }}" placeholder="z.B. fundus-fabio-8f3k2" autocomplete="off"></label>
+        <label>Server <input name="server" value="{{ cfg.ntfy.server }}"></label>
+        <label>Token (nur bei geschütztem Server) <input name="token" value="{{ cfg.ntfy.token }}" autocomplete="off"></label>
+        <div><button class="btn small">Speichern</button></div>
+      </form>
+      {% if cfg.ntfy.topic %}
+        <form method="post" action="/ntfy/test" class="inline"><button class="btn small ghost">Testmeldung senden</button></form>
+        {% if test == 'ok' %}<span class="ok small">gesendet</span>{% elif test == 'fail' %}<span class="warn small">fehlgeschlagen – Log prüfen</span>{% endif %}
+      {% endif %}
+      <p class="muted small" style="margin:6px 0 0">In der ntfy-App dasselbe Topic abonnieren. Bis {{ cfg.ntfy.max_per_search }} Treffer pro Suche einzeln, darüber eine Sammelmeldung.</p>
+    </details>
+
+    <details class="card">
+      <summary>Letzte Läufe</summary>
+      <table class="runs">
+        {% for r in runs %}
+        <tr><td>{{ r.started_at | ago }}</td><td>{{ r.trigger }}</td><td class="tnum">{{ r.new_hits if r.new_hits is not none else '…' }} neu</td>
+            <td>{% if r.errors %}<span class="warn">{{ r.errors }} Fehler</span>{% endif %}</td></tr>
+        {% else %}<tr><td class="muted">noch keine</td></tr>{% endfor %}
+      </table>
+    </details>
   </div>
 </section>
+
+<script>
+(() => {
+  const oledBtn = document.getElementById('oled-switch');
+  const autoBtn = document.getElementById('theme-auto-btn');
+  const modeHint = document.getElementById('theme-mode-hint');
+
+  function refreshThemeControls() {
+    const dark = window.fundusIsDark();
+    oledBtn.classList.toggle('on', dark);
+    oledBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    let pref = null;
+    try { pref = localStorage.getItem('fundus-theme'); } catch (e) {}
+    modeHint.textContent = pref === 'dark' ? 'Manuell: OLED Dark Mode'
+      : pref === 'light' ? 'Manuell: Hell'
+      : 'Folgt den Geräteeinstellungen';
+  }
+  oledBtn.addEventListener('click', () => window.syncFundusTheme(window.fundusIsDark() ? 'light' : 'dark'));
+  autoBtn.addEventListener('click', () => window.syncFundusTheme('auto'));
+  document.addEventListener('fundus-theme-changed', refreshThemeControls);
+  refreshThemeControls();
+
+  // Toast für ?saved= / ?test=
+  const params = new URLSearchParams(location.search);
+  const saved = params.get('saved'), test = params.get('test');
+  if (saved && window.fundusToast) {
+    window.fundusToast(saved.endsWith('-error') ? 'Bitte Eingabe prüfen' : 'Einstellungen gespeichert');
+  } else if (test && window.fundusToast) {
+    window.fundusToast(test === 'ok' ? 'Testmeldung gesendet' : 'Senden fehlgeschlagen');
+  }
+
+  // Android In-App-Updater (Brücke FundusAndroid)
+  const box = document.getElementById('android-updater-box');
+  if (window.FundusAndroid && typeof FundusAndroid.checkForUpdate === 'function') {
+    box.hidden = false;
+    const verLabel = document.getElementById('app-installed-ver');
+    const autoSw = document.getElementById('auto-update-switch');
+    const checkBtn = document.getElementById('check-update-btn');
+    const installBtn = document.getElementById('install-update-btn');
+    const availBox = document.getElementById('update-available-box');
+    const availTitle = document.getElementById('update-available-title');
+    const availNotes = document.getElementById('update-available-notes');
+
+    try { verLabel.textContent = 'v' + FundusAndroid.appVersionName(); } catch (e) {}
+
+    const syncAutoSwitch = () => {
+      let enabled = true;
+      try { enabled = !!FundusAndroid.isAutoUpdateEnabled(); } catch (e) {}
+      autoSw.classList.toggle('on', enabled);
+      autoSw.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    };
+    syncAutoSwitch();
+
+    autoSw.addEventListener('click', () => {
+      const next = !autoSw.classList.contains('on');
+      try { FundusAndroid.setAutoUpdateEnabled(next); } catch (e) {}
+      syncAutoSwitch();
+    });
+
+    checkBtn.addEventListener('click', () => {
+      try { FundusAndroid.checkForUpdate(true); } catch (e) {}
+    });
+    installBtn.addEventListener('click', () => {
+      try { FundusAndroid.installUpdate(); } catch (e) {}
+    });
+
+    window.addEventListener('fundus-update-state', e => {
+      const st = e.detail || {};
+      checkBtn.disabled = !!(st.checking || st.downloading);
+      checkBtn.textContent = st.checking ? 'Prüfe…' : 'Nach Updates suchen';
+      const canInstall = !!(st.updateAvailable && st.apkAvailable);
+      availBox.hidden = !canInstall;
+      installBtn.hidden = !canInstall;
+      if (canInstall) {
+        availTitle.textContent = 'Neue Version verfügbar: v' + (st.remoteName || '');
+        availNotes.textContent = st.releaseNotes || '';
+        installBtn.disabled = !!st.downloading;
+        installBtn.textContent = st.downloading ? 'Lädt…' : ('Aktualisieren (v' + (st.remoteName || '') + ')');
+      }
+    });
+    try { FundusAndroid.checkForUpdate(false); } catch (e) {}
+  }
+})();
+</script>
 {% endblock %}

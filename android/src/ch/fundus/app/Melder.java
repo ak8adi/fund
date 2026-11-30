@@ -73,6 +73,7 @@ public class Melder extends BroadcastReceiver {
                     : Math.max(zeitpunkt(antwort.getString("next_check")), jetzt + 5 * MINUTE);
             if (auktion > 0) naechste = Math.min(naechste, Math.max(auktion, jetzt + MINUTE));
             wecken(ctx, naechste, auktion > 0 && naechste <= auktion + MINUTE);
+            AppUpdater.checkInBackground(ctx, false);                       // max. alle 6 h auf neue APK prüfen
         } catch (Exception e) {
             // Mac nicht erreichbar: später nochmals – steht eine Auktions-Prüfung an oder ist sie eben vorbei, rasch
             long jetzt = System.currentTimeMillis();
@@ -130,7 +131,7 @@ public class Melder extends BroadcastReceiver {
         Notification n = new Notification.Builder(ctx, dringend ? KANAL_DRINGEND : KANAL)
                 .setCategory(dringend ? Notification.CATEGORY_ALARM : Notification.CATEGORY_RECOMMENDATION)
                 .setSmallIcon(ctx.getResources().getIdentifier("ic_launcher_vordergrund", "mipmap", ctx.getPackageName()))
-                .setColor(dringend ? 0xFFC0392B : 0xFF2F5D50)
+                .setColor(dringend ? 0xFFC2412D : 0xFF141413)
                 .setContentTitle(titel)
                 .setContentText(text.split("\n")[0])
                 .setStyle(new Notification.BigTextStyle().bigText(text))

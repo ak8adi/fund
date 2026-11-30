@@ -4,44 +4,126 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}fundus{% endblock %}</title>
-  <meta name="theme-color" content="#ffffff">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='14' cy='14' r='9' fill='none' stroke='%232f5d50' stroke-width='4'/%3E%3Cpath d='M21 21l7 7' stroke='%232f5d50' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=19">
-  <link rel="stylesheet" href="/static/views.css?v=13">
+  <meta name="theme-color" content="#f5f5f2">
+  <script>
+    (() => {
+      try {
+        const pref = localStorage.getItem('fundus-theme');
+        if (pref === 'dark' || pref === 'light') {
+          document.documentElement.dataset.theme = pref;
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23141413'/%3E%3Ccircle cx='14' cy='14' r='6.5' fill='none' stroke='%23f5f5f2' stroke-width='2.6'/%3E%3Cpath d='M19 19l5 5' stroke='%23f5f5f2' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css?v=20">
+  <link rel="stylesheet" href="/static/views.css?v=14">
   <script src="/static/views.js?v=4"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
 </head>
 <body class="{{ 'app' if is_app }}">
+  {% set path = request.url.path %}
   <header class="top">
-    <a href="/" class="brand">fundus</a>
-    <nav>
-      <a href="/" {% if request.url.path != '/settings' %}class="here"{% endif %}>Suchen</a>
-      <a href="/settings" {% if request.url.path == '/settings' %}class="here"{% endif %} title="Einstellungen"><span class="lbl">Einstellungen</span><span class="ico" aria-hidden="true">⚙︎</span></a>
-    </nav>
-    {% if not ntfy_ok %}
-    <a href="/settings" class="bell-off" title="Push-Benachrichtigungen sind aus – in den Einstellungen einrichten">
-      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"></path><path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path><path d="M18 8a6 6 0 0 0-9.33-5"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
-    </a>
-    {% endif %}
-    <div id="status">
-      {% include "_status.html" %}
+    <div class="top-inner">
+      <a href="/" class="brand-wrap">
+        <svg class="brand-icon" viewBox="0 0 108 108" width="34" height="34" aria-hidden="true">
+          <rect width="108" height="108" rx="30" fill="var(--surface-2)"/>
+          <circle cx="48" cy="48" r="20" fill="none" stroke="var(--ink)" stroke-width="9"/>
+          <path d="M63 63l19 19" stroke="var(--ink)" stroke-width="9.5" stroke-linecap="round"/>
+        </svg>
+        <span class="brand">{% if is_app and path == '/settings' %}Setup{% elif is_app and path == '/neue-suche' %}Neue Suche{% else %}fundus{% endif %}</span>
+      </a>
+      <nav class="tabs" aria-label="Hauptnavigation">
+        <a href="/" class="{{ 'here' if path == '/' or path.startswith('/search') }}">Übersicht</a>
+        <a href="/neue-suche" class="{{ 'here' if path == '/neue-suche' }}">Neue Suche</a>
+        <a href="/settings" class="{{ 'here' if path == '/settings' }}">Setup</a>
+      </nav>
+      <div class="top-right">
+        {% if not ntfy_ok %}
+        <a href="/settings" class="bell-off" title="Push-Benachrichtigungen sind aus – im Setup einrichten">
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"></path><path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path><path d="M18 8a6 6 0 0 0-9.33-5"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+        </a>
+        {% endif %}
+        <button type="button" id="theme-toggle" class="btn small outlined theme-btn" title="Dark Mode umschalten">OLED</button>
+        <div id="status">
+          {% include "_status.html" %}
+        </div>
+      </div>
     </div>
   </header>
   <main>
     {% block content %}{% endblock %}
   </main>
   {% if is_app %}
-  {% set path = request.url.path %}
   <nav class="tabbar" aria-label="Hauptnavigation">
     <a href="/" class="{{ 'here' if path == '/' or path.startswith('/search') }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/></svg></span>Übersicht</a>
     <a href="/neue-suche" class="{{ 'here' if path == '/neue-suche' }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>Neue Suche</a>
-    <a href="/settings" class="{{ 'here' if path == '/settings' }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span>Einstellungen</a>
+    <a href="/settings" class="{{ 'here' if path == '/settings' }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="update-dot" id="tab-update-dot" hidden></span></span>Setup</a>
   </nav>
   <div id="ptr" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></div>
   {% endif %}
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script>
+    window.fundusIsDark = () => {
+      const explicit = document.documentElement.dataset.theme;
+      if (explicit === 'dark') return true;
+      if (explicit === 'light') return false;
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    };
+
+    window.syncFundusTheme = mode => {
+      try {
+        if (mode === 'dark' || mode === 'light') {
+          localStorage.setItem('fundus-theme', mode);
+          document.documentElement.dataset.theme = mode;
+        } else if (mode === 'auto') {
+          localStorage.removeItem('fundus-theme');
+          delete document.documentElement.dataset.theme;
+        }
+      } catch (e) {}
+      const dark = window.fundusIsDark();
+      const cs = getComputedStyle(document.documentElement);
+      const bg = cs.getPropertyValue('--bg').trim() || (dark ? '#0b0b0c' : '#f5f5f2');
+      const surface = cs.getPropertyValue('--surface').trim() || (dark ? '#161618' : '#ffffff');
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', bg);
+      const btn = document.getElementById('theme-toggle');
+      if (btn) btn.textContent = dark ? 'Hell' : 'OLED';
+      if (window.FundusAndroid) {
+        try {
+          if (typeof FundusAndroid.leisten === 'function') {
+            FundusAndroid.leisten(getComputedStyle(document.body).backgroundColor, surface);
+          }
+        } catch (e) {
+          try { FundusAndroid.leisten(getComputedStyle(document.body).backgroundColor); } catch (e2) {}
+        }
+      }
+      document.dispatchEvent(new CustomEvent('fundus-theme-changed', {detail: {dark}}));
+    };
+
+    (() => {
+      const btn = document.getElementById('theme-toggle');
+      if (btn) btn.addEventListener('click', () => window.syncFundusTheme(window.fundusIsDark() ? 'light' : 'dark'));
+      if (window.matchMedia) {
+        const mq = window.matchMedia('(prefers-color-scheme: dark)');
+        if (mq.addEventListener) mq.addEventListener('change', () => window.syncFundusTheme());
+      }
+      window.syncFundusTheme();
+    })();
+
+    (() => {
+      let toastTimer = 0;
+      window.fundusToast = msg => {
+        const el = document.getElementById('toast');
+        if (!el || !msg) return;
+        el.textContent = msg;
+        el.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+      };
+    })();
+
     // Statuszeile: während Scan/KI alle 4 s, sonst alle 30 s; nichts, solange die App im Hintergrund ist.
-    // Nur ersetzen, wenn sich etwas geändert hat – jedes Ersetzen kostet Layout und Rechenzeit.
     (() => {
       const box = document.getElementById('status'); let timer = 0, last = null;
       const plan = () => { clearTimeout(timer); timer = setTimeout(tick, box.querySelector('.progress-line') ? 4000 : 30000); };
@@ -58,15 +140,21 @@
       plan();
     })();
     {% if is_app %}
-    // App (android/): Status- und Navigationsleiste in der Hintergrundfarbe der Seite; nach einem Scan von Hand
-    // fragt die App selbst nach, sobald alles ausgewertet ist, und meldet die neuen Top-Angebote
     if (window.FundusAndroid) {
-      try { FundusAndroid.leisten(getComputedStyle(document.body).backgroundColor); } catch (e) { /* ältere App */ }
       document.addEventListener('submit', e => {
         if (/\/run$/.test(e.target.getAttribute('action') || e.target.getAttribute('hx-post') || '')) {
           try { FundusAndroid.nachScan(); } catch (err) { /* ältere App ohne diese Funktion */ }
         }
       }, true);
+      window.addEventListener('fundus-update-state', e => {
+        const st = e.detail || {};
+        const dot = document.getElementById('tab-update-dot');
+        if (dot) dot.hidden = !st.updateAvailable;
+        if (st.manual && st.message) window.fundusToast(st.message);
+      });
+      try {
+        if (typeof FundusAndroid.checkForUpdate === 'function') FundusAndroid.checkForUpdate(false);
+      } catch (e) {}
     }
     // App: nach längerer Pause im Hintergrund frisch laden (Angebote können inzwischen weg sein)
     let hiddenAt = 0;
@@ -101,7 +189,11 @@
 // «Für Gemini kopieren»: Angebote einer oder mehrerer Suchen (ids kommagetrennt) als Text in die Zwischenablage
 async function fundusCopy(btn, ids) {
   const old = btn.textContent;
-  const done = ok => { btn.textContent = ok ? '✓ kopiert' : 'Kopieren fehlgeschlagen'; setTimeout(() => btn.textContent = old, 2000); };
+  const done = ok => {
+    btn.textContent = ok ? '✓' : '!';
+    if (window.fundusToast) window.fundusToast(ok ? 'Für Gemini kopiert' : 'Kopieren fehlgeschlagen');
+    setTimeout(() => btn.textContent = old, 1800);
+  };
   btn.textContent = '…';
   try {
     const text = await fetch('/api/gemini?ids=' + ids).then(r => r.text());

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -10,11 +11,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import ai, db, newprice, runner, scoring
+from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, ai, db, newprice, runner, scoring
 from ..adapters import all_adapters, adapter_for_source
 from ..adapters.base import BlockedError, GoneError, fetch_html
 from ..adapters.extract import extract_description_from_page, shipping_from_page
@@ -51,6 +52,26 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="fundus", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 APP_MARKER = "FundusApp"   # steht im User-Agent der Android-App (android/), schaltet die App-Ansicht ein
+APK_PATH = HERE.parent.parent / "android" / "fundus.apk"
+_APK_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _get_apk_info() -> tuple[bool, int, str]:
+    """Prüft, ob die gebaute APK existiert und liefert (available, size_bytes, sha256) mit Cache."""
+    if not APK_PATH.is_file():
+        return False, 0, ""
+    st = APK_PATH.stat()
+    key = (str(APK_PATH), st.st_mtime_ns, st.st_size)
+    cached = _APK_HASH_CACHE.get(key)
+    if cached is None:
+        h = hashlib.sha256()
+        with open(APK_PATH, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        cached = h.hexdigest()
+        _APK_HASH_CACHE.clear()
+        _APK_HASH_CACHE[key] = cached
+    return True, int(st.st_size), cached
 
 
 @app.middleware("http")
@@ -147,6 +168,7 @@ def _num(value: str | None) -> float | None:
 def _ctx(request: Request, **kw) -> dict:
     cfg = get_config()
     evaluated, total = db.get_ai_progress()
+    apk_available, apk_size, apk_sha256 = _get_apk_info()
 
     from .. import ai
 
@@ -161,6 +183,10 @@ def _ctx(request: Request, **kw) -> dict:
         "groups": sorted({s["group_name"] for s in db.list_searches() if s.get("group_name")}),
         "cfg": cfg,
         "ai_progress": {"evaluated": evaluated, "total": total},
+        "app_version_code": APP_VERSION_CODE,
+        "app_version_name": APP_VERSION_NAME,
+        "app_release_notes": APP_RELEASE_NOTES,
+        "apk_info": {"available": apk_available, "size_bytes": apk_size, "sha256": apk_sha256},
         "is_app": APP_MARKER in request.headers.get("user-agent", "") or request.cookies.get("fundus_app") == "1",
         **kw,
     }
@@ -196,7 +222,7 @@ def _go_page(listing: dict, status: str) -> HTMLResponse:
             "reserved": "ist laut Plattform reserviert."}[status]
     from html import escape
     return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<link rel="stylesheet" href="/static/style.css?v=17"><title>fundus</title>
+<link rel="stylesheet" href="/static/style.css?v=20"><title>fundus</title>
 <main class="wrap" style="max-width:560px;margin:12vh auto;padding:0 16px">
 <div class="card"><h2 style="margin-top:0">{escape(listing['title'])}</h2>
 <p>Dieses Inserat {text}</p>
@@ -272,9 +298,12 @@ def index(request: Request):
     db.expire_ended_listings()
     searches = db.list_searches()  # eigene Reihenfolge (per Ziehen in der Übersicht)
     rows = [(s, views.build(s["id"])) for s in searches]
+    total_open = sum(v["counts"]["open"] for _, v in rows)
+    total_unseen = sum(s.get("unseen") or 0 for s, _ in rows)
     return templates.TemplateResponse(request, "index.html", _ctx(
         request,
         rows=rows, blocks=views.grouped(rows), folded=db.folded(),
+        total_open=total_open, total_unseen=total_unseen,
         runs=db.last_runs(1),
         health=_health(runner.available_sources(get_config())),
     ))
@@ -346,14 +375,51 @@ def _digest(notices: list[dict], public: str) -> dict | None:
             "title": f"fundus: neue Top-Angebote in {len(by_search)} Suchen", "body": "\n".join(lines)}
 
 
+@app.get("/api/health")
+def api_health():
+    """Systemstatus für App- und Monitoring-Prüfungen (analog zu Pot)."""
+    with db.connect() as c:
+        c.execute("SELECT 1").fetchone()
+    return JSONResponse(
+        {
+            "status": "ok",
+            "version": APP_VERSION_NAME,
+            "db": "ok",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/app-version")
+def api_app_version():
+    """Aktuelle Android-App-Version & APK-Prüfsumme für den In-App-Updater."""
+    available, size_bytes, sha256 = _get_apk_info()
+    return JSONResponse(
+        {
+            "version_code": APP_VERSION_CODE,
+            "version_name": APP_VERSION_NAME,
+            "apk_available": available,
+            "apk_url": "/app.apk",
+            "size_bytes": size_bytes,
+            "sha256": sha256,
+            "release_notes": APP_RELEASE_NOTES,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/app.apk")
 def app_apk():
     """Android-App zum Installieren übers Tailnet (android/build-android.sh legt sie hier ab)."""
-    from fastapi.responses import FileResponse
-    apk = HERE.parent.parent / "android" / "fundus.apk"
-    if not apk.exists():
+    if not APK_PATH.is_file():
         return HTMLResponse("Noch keine App gebaut – auf dem Mac android/build-android.sh ausführen.", status_code=404)
-    return FileResponse(apk, media_type="application/vnd.android.package-archive", filename="fundus.apk")
+    return FileResponse(
+        APK_PATH,
+        media_type="application/vnd.android.package-archive",
+        filename="fundus.apk",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _health(sources: list[dict]) -> list[dict]:
