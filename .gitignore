@@ -9,6 +9,7 @@ venv/
 
 # gebaute Mac-App (fundus einrichten.command)
 fundus.app/
+Fund.app/
 
 # gebaute Android-App (android/build-android.sh)
 android/fundus.apk

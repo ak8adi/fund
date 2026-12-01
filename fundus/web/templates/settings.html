@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Setup – fundus{% endblock %}
+{% block title %}Setup – Fund{% endblock %}
 {% block content %}
 <section class="setup-grid">
   <div>
@@ -51,7 +51,7 @@
       </div>
       <div class="setup-row">
         <div>
-          <div class="title">fundus Android APK (v{{ app_version_name }})</div>
+          <div class="title">Fund Android APK (v{{ app_version_name }})</div>
           <div class="sub">{% if apk_info.available %}{{ (apk_info.size_bytes / 1024) | round(0) | int }} KB · Direkt auf dem Pixel installieren{% else %}Noch keine APK gebaut (android/build-android.sh){% endif %}</div>
         </div>
         <a href="/app.apk" class="btn small ghost">APK laden</a>
@@ -62,8 +62,8 @@
       <span class="section-label">Benachrichtigungen</span>
     </div>
     <div class="card">
-      {% if app_active %}<p class="small" style="margin:0 0 12px">📱 Meldungen kommen über die <b>fundus-App</b> (zuletzt nachgefragt {{ app_seen | ago }}){% if not cfg.ntfy.enabled %} · ntfy ist aus{% endif %}.</p>
-      {% else %}<p class="muted small" style="margin:0 0 12px">Die fundus-App hat sich noch nicht gemeldet.</p>{% endif %}
+      {% if app_active %}<p class="small" style="margin:0 0 12px">📱 Meldungen kommen über die <b>Fund-App</b> (zuletzt nachgefragt {{ app_seen | ago }}){% if not cfg.ntfy.enabled %} · ntfy ist aus{% endif %}.</p>
+      {% else %}<p class="muted small" style="margin:0 0 12px">Die Fund-App hat sich noch nicht gemeldet.</p>{% endif %}
       <form method="post" action="/settings/notify" class="stack">
         <label class="check"><input type="checkbox" name="on_new" {{ 'checked' if cfg.ntfy.on_new }}> <b>Neues Angebot gefunden</b> – Meldung nach jedem Scan</label>
         <label class="check"><input type="checkbox" name="weekly" {{ 'checked' if cfg.ntfy.weekly }}> <b>Wochenübersicht</b> – Liste der Suchen mit Anzahl neuer Treffer</label>

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, ai, db, newprice, runner, scoring
+from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, ai, db, icons, newprice, runner, scoring
 from ..adapters import all_adapters, adapter_for_source
 from ..adapters.base import BlockedError, GoneError, fetch_html
 from ..adapters.extract import extract_description_from_page, shipping_from_page
@@ -34,6 +34,7 @@ state: dict = {"scheduler": None}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from .. import views
     cfg = get_config()
     db.init_db()
     if db.close_stale_runs():
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
     runner.available_sources(cfg)
     scoring.rescore_all()
     state["scheduler"] = start_scheduler(cfg)
+    views.warm_cache_async()
     if cfg.get("ai", {}).get("gemini_api_key"):
         for sid in db.searches_with_unevaluated_hits():  # z.B. nach abgebrochenem Lauf liegengeblieben
             ai.start_background_evaluation(sid)
@@ -49,7 +51,7 @@ async def lifespan(app: FastAPI):
         state["scheduler"].shutdown(wait=False)
 
 
-app = FastAPI(title="fundus", lifespan=lifespan)
+app = FastAPI(title="Fund", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 APP_MARKER = "FundusApp"   # steht im User-Agent der Android-App (android/), schaltet die App-Ansicht ein
 APK_PATH = HERE.parent.parent / "android" / "fundus.apk"
@@ -293,20 +295,66 @@ def get_listing_description(key: str):
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    """Übersicht: pro Suche eine Zeile – Suchkarte, beste Angebote, Analytics (zum Wischen)."""
+    """Übersicht: runde KI-Icon-Leiste (Alle + Gruppen + Einzelsuchen) + fokussierte Liste."""
     from .. import views
     db.expire_ended_listings()
     searches = db.list_searches()  # eigene Reihenfolge (per Ziehen in der Übersicht)
     rows = [(s, views.build(s["id"])) for s in searches]
+    blocks = views.grouped(rows)
+    for b in blocks:
+        if b["name"]:
+            key = f"g:{b['name'].lower()}"
+            b["key"] = key
+            b["icon_svg"] = icons.get_icon(key, b["name"], [s["query"] for s, _ in b["rows"]])
+        else:
+            s0 = b["rows"][0][0]
+            key = f"s:{s0['id']}"
+            b["key"] = key
+            b["icon_svg"] = icons.get_icon(key, s0["query"], [s0["query"]])
+        b["unseen"] = sum((s.get("unseen") or 0) for s, _ in b["rows"])
     total_open = sum(v["counts"]["open"] for _, v in rows)
     total_unseen = sum(s.get("unseen") or 0 for s, _ in rows)
     return templates.TemplateResponse(request, "index.html", _ctx(
         request,
-        rows=rows, blocks=views.grouped(rows), folded=db.folded(),
+        rows=rows, blocks=blocks, folded=db.folded(),
         total_open=total_open, total_unseen=total_unseen,
         runs=db.last_runs(1),
         health=_health(runner.available_sources(get_config())),
     ))
+
+
+@app.get("/api/overview/offers/{sid}", response_class=HTMLResponse)
+def overview_offers(request: Request, sid: int, limit: int = 3):
+    """Lädt Top-Angebote einer Suche erst beim Tippen auf das Gruppen-/Such-Icon nach."""
+    from .. import views
+    s = db.get_search(sid)
+    if not s:
+        return HTMLResponse("")
+    v = views.build(sid)
+    return templates.TemplateResponse(request, "_ov_offers.html", _ctx(
+        request, search=s, offers=v["offers"], limit=max(1, min(limit, 8)),
+    ))
+
+
+@app.post("/api/icons/regenerate")
+async def api_regenerate_icon(request: Request):
+    """Erstellt ein neues symbolisches KI-Icon für eine Gruppe oder Einzelsuche."""
+    data = await request.json()
+    key = str(data.get("key") or "").strip()[:80]
+    label = str(data.get("label") or "").strip()[:80]
+    queries = [str(q) for q in (data.get("queries") or []) if str(q).strip()]
+    if not key or not label:
+        return JSONResponse({"ok": False}, status_code=400)
+    svg = icons.regenerate_icon(key, label, queries or None)
+    return JSONResponse({"ok": True, "key": key, "svg": svg})
+
+
+@app.post("/overview/mark-seen")
+async def overview_mark_seen(request: Request):
+    db.mark_all_seen()
+    if "application/json" in request.headers.get("accept", "") or request.headers.get("x-requested-with"):
+        return JSONResponse({"ok": True})
+    return RedirectResponse("/", status_code=303)
 
 
 APP_CHECK_AFTER_RUN = 45   # Minuten nach Scan-Beginn: dann sind Suche und KI-Auswertung meist fertig
@@ -372,7 +420,7 @@ def _digest(notices: list[dict], public: str) -> dict | None:
         by_search[n["search_id"]] = n
     lines = [f"{n['title']} · {n['body'].splitlines()[0]}" for n in by_search.values()]
     return {"id": notices[-1]["id"], "url": f"{public}/",
-            "title": f"fundus: neue Top-Angebote in {len(by_search)} Suchen", "body": "\n".join(lines)}
+            "title": f"Fund: neue Top-Angebote in {len(by_search)} Suchen", "body": "\n".join(lines)}
 
 
 @app.get("/api/health")
@@ -531,14 +579,17 @@ def show_search(request: Request, sid: int):
         return RedirectResponse("/", status_code=303)
     db.expire_ended_listings()  # abgelaufene Ricardo-/eBay-Inserate sofort als weg zeigen
     watching = runner.watch_in_background(sid)  # Angebote oben, die länger als 30 Min. ungeprüft sind
-    hits = db.hits_for_search(sid)
-    _mark_filtered(hits, search)
-    _sort_hits(hits, search)
     img_done, img_total = db.image_progress(sid, search["image_prompt"]) if search.get("image_prompt") else (0, 0)
     from .. import views
-    resp = templates.TemplateResponse(request, "search.html", _ctx(request, search=search, hits=hits, views=views.build(sid),
-                                                                    watching=watching,
-                                                                    img_progress={"done": img_done, "total": img_total}))
+    v = views.build(sid)
+    total_hits, _ = db.hit_counts(sid)
+    n_match = v["counts"]["open"]
+    manual_fb_count = len(db.manual_feedback_for_search(sid, limit=100))
+    resp = templates.TemplateResponse(request, "search.html", _ctx(
+        request, search=search, views=v, views_json=views.slim_for_search(v),
+        total_hits=total_hits, n_match=n_match, manual_fb_count=manual_fb_count,
+        watching=watching, img_progress={"done": img_done, "total": img_total},
+    ))
     db.mark_seen(sid)  # nach dem Rendern: «neu»-Markierung ist jetzt angeschaut
     return resp
 
@@ -859,6 +910,7 @@ def images_off(sid: int):
 @app.post("/search/{sid}/hide", response_class=HTMLResponse)
 def hide(sid: int, key: str = Form(...)):
     db.hide_hit(sid, key)
+    db.add_manual_feedback(sid, key)
     scoring.rescore_search(sid)
     return HTMLResponse("", headers={"HX-Refresh": "true"})
 
@@ -866,8 +918,15 @@ def hide(sid: int, key: str = Form(...)):
 @app.post("/search/{sid}/restore", response_class=HTMLResponse)
 def restore_hit(sid: int, key: str = Form(...)):
     db.set_hit_relevant(sid, key, True, "Manuell eingeblendet")
+    db.remove_manual_feedback(sid, key)
     scoring.rescore_search(sid)
     return HTMLResponse("", headers={"HX-Refresh": "true"})
+
+
+@app.post("/search/{sid}/feedback/clear")
+def clear_feedback(sid: int):
+    db.clear_manual_feedback(sid)
+    return RedirectResponse(f"/search/{sid}#bearbeiten", status_code=303)
 
 
 @app.post("/run")

@@ -35,6 +35,10 @@ def _quartiles(values: list[float]) -> tuple[float, float, float] | None:
 def breakdown(h: dict, fx: dict, dcfg: dict, search: dict) -> str:
     """Kurz, woraus sich der Endpreis zusammensetzt: «365 EUR ≈ 342 CHF + Versand 10 + Paket4you 3»."""
     p = deliv.plan(h, fx, dcfg, search.get("product_size"), search.get("product_weight"))
+    return _breakdown_from_plan(h, p)
+
+
+def _breakdown_from_plan(h: dict, p: deliv.Plan | None) -> str:
     if not p or not p.parts:
         return ""
     cur = h.get("currency") or "CHF"
@@ -234,7 +238,7 @@ def top_keys(offers: list[dict], rest: int = 6) -> list[str]:
            [o["key"] for o in offers if not o["front"] and not o["ko"] and not o.get("bidding")][:rest]
 
 
-BUILD_MAX_AGE = 90   # Sekunden: Alter und Restzeiten in der Auswertung dürfen so lange stehen bleiben
+BUILD_MAX_AGE = 1800   # Sekunden (30 Min.); db.version() invalidiert bei jeder DB-Änderung sofort
 _built: dict = {}
 
 
@@ -249,6 +253,48 @@ def build(search_id: int) -> dict:
     result = _build(search_id)
     _built[search_id] = (db.version(), time.monotonic(), result)
     return result
+
+
+def slim_for_search(v: dict) -> dict:
+    """Kompakte Nutzlast für die Suchseite (statt >1 MB Voll-JSON nur Shortlist, Finalisten & Auktionen)."""
+    offers = v["offers"]
+    ko_summary: dict[str, int] = {}
+    for o in offers:
+        if o["ko"]:
+            ko_summary[o["ko"]] = ko_summary.get(o["ko"], 0) + 1
+    front = [o for o in offers if o["front"]]
+    rest = [o for o in offers if not o["front"] and not o["ko"] and not o.get("bidding")][:6]
+    bids = [o for o in offers if o.get("bid_pay") is not None and not o["ko"]]
+    seen: set[str] = set()
+    compact: list[dict] = []
+    for o in front + rest + bids:
+        if o["key"] not in seen:
+            seen.add(o["key"])
+            compact.append(o)
+    return {
+        "search": v["search"],
+        "offers": compact,
+        "ko_summary": ko_summary,
+        "auctions": v["auctions"],
+        "missed": v["missed"],
+        "head": v["head"],
+        "band": v["band"],
+        "week": v["week"],
+        "area": v["area"],
+        "counts": v["counts"],
+    }
+
+
+def warm_cache_async() -> None:
+    """Wärmt den Auswertungs-Cache beim Serverstart im Hintergrund vor."""
+    import threading
+    def _work():
+        for s in db.list_searches():
+            try:
+                build(s["id"])
+            except Exception:
+                pass
+    threading.Thread(target=_work, daemon=True).start()
 
 
 def _build(search_id: int) -> dict:
@@ -284,6 +330,7 @@ def _build(search_id: int) -> dict:
                 if reference:
                     limit = round(scoring.auction_limit(hb, p, reference, fx, year, new_price)[1])
         label = h.get("delivery") or ""
+        p = deliv.plan(h, fx, dcfg, search.get("product_size"), search.get("product_weight"))
         offers.append({
             "key": h["key"], "title": h["title"], "platform": h["platform"],
             "img": image_url(h.get("image"), large=True), "thumb": image_url(h.get("image"), large=False),
@@ -305,8 +352,8 @@ def _build(search_id: int) -> dict:
             "reserved": bool(h.get("reserved")), "trust": h.get("trust_level"),
             "drop": bool(h.get("first_price") and h.get("price") and h["price"] < h["first_price"]),
             "reason": h.get("score_reason"), "ko": ko_reason(h, pay, reference, search.get("last_run_at"), search, region), "front": False,
-            "breakdown": breakdown(h, fx, dcfg, search), "new": bool(h.get("is_new")),
-            "vat": round(p.import_vat) if (p := deliv.plan(h, fx, dcfg, search.get("product_size"), search.get("product_weight"))) and p.import_vat else None,
+            "breakdown": _breakdown_from_plan(h, p), "new": bool(h.get("is_new")),
+            "vat": round(p.import_vat) if p and p.import_vat else None,
         })
     if deliv.pending():  # neue Orte (Gebiet, Fahrzeit) im Hintergrund nachschlagen
         deliv.resolve_pending(dcfg)

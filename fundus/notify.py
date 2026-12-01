@@ -170,6 +170,17 @@ def notify_top_hits(search_id: int) -> list[str]:
     if not cfg["ntfy"].get("on_new", True) or not search.get("notify_new", 1):
         db.mark_notified(search_id, [h["key"] for h in hits])  # Meldungen für neue Angebote ausgeschaltet
         return []
+    # Nur echte Top-3 / Pareto-Front melden (keine mittelmässige Flut mehr)
+    v = views.build(search_id)
+    non_ko = [o for o in v["offers"] if not o["ko"] and not o.get("bidding")]
+    if non_ko:
+        top_keys = {o["key"] for o in v["offers"] if o["front"]} | {o["key"] for o in non_ko[:3]}
+        skipped = [h["key"] for h in hits if h["key"] not in top_keys]
+        if skipped:
+            db.mark_notified(search_id, skipped)
+        hits = [h for h in hits if h["key"] in top_keys]
+        if not hits:
+            return []
     add_app_notice(cfg, search, hits)  # die App holt ihre Meldungen selbst ab (/api/app/notices)
     if app_active() or not cfg["ntfy"].get("enabled", True) or not cfg["ntfy"].get("topic"):
         sent = [h["key"] for h in hits]  # ntfy wäre doppelt bzw. ist stillgelegt – die Meldung liegt für die App bereit

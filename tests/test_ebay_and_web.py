@@ -307,4 +307,4 @@ def test_app_gets_one_digest_per_pass():
         r = client.get(f"/api/app/notices?after={start}").json()
         assert len(r["notices"]) == 1
         d = r["notices"][0]
-        assert d["title"] == "fundus: neue Top-Angebote in 2 Suchen" and "139 CHF" in d["body"] and "361 CHF" in d["body"]
+        assert d["title"] == "Fund: neue Top-Angebote in 2 Suchen" and "139 CHF" in d["body"] and "361 CHF" in d["body"]

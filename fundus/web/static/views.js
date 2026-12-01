@@ -103,7 +103,8 @@ window.FundusViews = (function () {
         `<span class="c5 end" title="${esc(ends(o.ends_at))}">${esc(left(o.ends_at))}<br><span class="muted">${esc(ends(o.ends_at))}</span></span></a>`).join('') : '';
     }
     if ($('vw-ko')) {
-      const kos = {}; ko.forEach(o => kos[o.ko] = (kos[o.ko] || 0) + 1);
+      const kos = D.ko_summary || {};
+      if (!D.ko_summary) ko.forEach(o => kos[o.ko] = (kos[o.ko] || 0) + 1);
       $('vw-ko').textContent = Object.keys(kos).length ? 'Aussortiert: ' + Object.entries(kos).map(([k, n]) => `${n}× ${k}`).join(' · ') : '';
     }
 

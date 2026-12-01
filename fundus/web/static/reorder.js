@@ -48,7 +48,7 @@
     if (row.matches('.ov-strip')) {
       // Gruppe unter dem Finger = dort hinein; ausserhalb jeder Gruppe = oberste Ebene
       const grp = [...list.querySelectorAll('.ov-grp')].find(g => { const r = g.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
-      const home = grp || list;
+      const home = grp ? (grp.querySelector('.ov-group-rows') || grp) : list;
       if (row.parentElement !== home) {
         const kids = [...home.children].filter(n => n !== row && n.matches(grp ? '.ov-strip' : ITEM));
         const before = kids.find(n => { const r = n.getBoundingClientRect(); return y < r.top + r.height / 2; });
@@ -119,17 +119,16 @@
   list.addEventListener('contextmenu', e => { if (e.target.closest('.ov-info, .ov-grp-head')) e.preventDefault(); });
   list.addEventListener('dragstart', e => { if (e.target.closest('.ov-info, .ov-grp-head')) e.preventDefault(); });
 
-  // ---------- Ein-/Ausklappen: Pfeil an der Suche, Name der Gruppe; Zustand liegt auf dem Mac (alle Geräte) ----------
   list.addEventListener('click', e => {
-    const b = e.target.closest('.fold, .g-name');
+    const b = e.target.closest('.fold');
     if (!b || suppressClick || ordering()) return;
     e.preventDefault();
-    const item = b.closest('.ov-grp-head') ? b.closest('.ov-grp') : b.closest('.ov-strip');
+    const item = b.closest('.ov-strip');
+    if (!item) return;
     const on = item.classList.toggle('folded');
     b.setAttribute('aria-expanded', on ? 'false' : 'true');
     b.title = on ? 'Ausklappen' : 'Einklappen';
-    post('/overview/fold', item.matches('.ov-grp') ? {group: item.dataset.group, folded: on} : {search: +item.dataset.id, folded: on})
-      .catch(() => {});
+    post('/overview/fold', {search: +item.dataset.id, folded: on}).catch(() => {});
   });
 
   // ---------- Ordnen-Modus ----------
@@ -173,9 +172,11 @@
   dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // Tipp neben das Blatt schliesst
   nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); nameIn.blur(); } });
 
-  list.addEventListener('click', e => {
+  document.addEventListener('click', e => {
     const b = e.target.closest('.g-edit');
-    if (b && !suppressClick) openGroup(b.closest('.ov-grp').dataset.group);
+    if (!b || suppressClick) return;
+    const grp = b.dataset.group || b.closest('.ov-grp')?.dataset.group;
+    if (grp) openGroup(grp);
   });
   const add = document.getElementById('new-group');
   if (add) add.addEventListener('click', () => openGroup(''));

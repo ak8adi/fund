@@ -1,0 +1,24 @@
+{% set front = offers | selectattr('front') | list %}
+{% set more = offers | rejectattr('front') | rejectattr('ko') | rejectattr('bidding') | list %}
+{% set bids = offers | selectattr('bidding') | rejectattr('ko') | selectattr('under') | sort(attribute='ends_at') | list %}
+{% set strip = (front | sort(attribute='new', reverse=true) | list)[:3] + more[:[0, 3 - front | length] | max] + bids[:1] %}
+{% if strip %}
+<div class="ov-offers-grid">
+  {% for o in strip[:limit] %}
+  <a class="ov-offer-card{{ ' front' if o.front }}" href="/go/{{ o.key | urlencode }}" target="_blank" rel="noopener">
+    {% if o.img %}<img src="{{ o.thumb or o.img }}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">{% else %}<span class="noimg"></span>{% endif %}
+    <div class="ov-offer-meta">
+      <div class="ov-offer-top">
+        <span class="p tnum">{% if o.bidding %}<small>Gebot</small> {{ price(o.bid_chf, 'CHF') }}{% else %}{{ price(o.pay, 'CHF') }}{% endif %}</span>
+        {% if o.new %}<span class="pill new">neu</span>{% endif %}
+        {% if o.bidding %}<span class="pill">🔨 {{ o.ends_at | left }}</span>{% endif %}
+      </div>
+      <div class="t">{{ o.title }}</div>
+      <div class="m">{{ o.cond if o.cond != 'unbekannt' else '' }}{% if o.cond != 'unbekannt' and o.location %} · {% endif %}{{ o.location or '' }}{% if o.location or o.cond != 'unbekannt' %} · {% endif %}{{ o.platform | capitalize }}</div>
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted small" style="margin:6px 0 0">Noch keine passenden Angebote.</p>
+{% endif %}

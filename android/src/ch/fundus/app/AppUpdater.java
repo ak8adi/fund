@@ -298,7 +298,7 @@ public final class AppUpdater {
         Notification n = new Notification.Builder(ctx, KANAL_UPDATES)
                 .setSmallIcon(ctx.getResources().getIdentifier("ic_launcher_vordergrund", "mipmap", ctx.getPackageName()))
                 .setColor(0xFF141413)
-                .setContentTitle("fundus v" + versionName + " verfügbar")
+                .setContentTitle("Fund v" + versionName + " verfügbar")
                 .setContentText("Im Setup mit 1 Tipp installierbar.")
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setContentIntent(pi)
@@ -319,8 +319,8 @@ public final class AppUpdater {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         String title = (versionName != null && !versionName.trim().isEmpty())
-                ? "fundus v" + versionName + " bereit"
-                : "fundus Update bereit";
+                ? "Fund v" + versionName + " bereit"
+                : "Fund Update bereit";
         Notification n = new Notification.Builder(ctx, KANAL_UPDATES)
                 .setSmallIcon(ctx.getResources().getIdentifier("ic_launcher_vordergrund", "mipmap", ctx.getPackageName()))
                 .setColor(0xFF141413)

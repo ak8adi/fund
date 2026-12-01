@@ -82,8 +82,9 @@ def test_overview_shows_cheapest_relevant_offer():
     assert views.build(sid)["head"]["used"]["key"] == cheap_eur.key
     with TestClient(webapp.app) as client:
         page = client.get("/").text
-    row = page.split('class="ov-strip')[1].split('class="ov-ana"')[0]
-    assert "gebraucht ab" in row and "200 CHF" in row and "Ricardo" in row
+        frag = client.get(f"/api/overview/offers/{sid}").text
+    assert f'data-id="{sid}"' in page and "200 CHF" in page
+    assert "200 CHF" in frag and "Ricardo" in frag
 
 
 def test_price_sort_uses_final_price():

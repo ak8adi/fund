@@ -1,11 +1,11 @@
 #!/bin/bash
-# Baut «fundus.app» in diesem Ordner (eigenes Fenster, Symbol im Dock) und legt sie ins Dock.
+# Baut «Fund.app» in diesem Ordner (eigenes Fenster, Symbol im Dock) und legt sie ins Dock.
 # Der Server selbst läuft weiter als LaunchAgent «ch.fundus.serve» auf Port 8100.
 # Nach Änderungen an mac/ oder nach dem Verschieben des Ordners einfach nochmals ausführen.
 set -e
 cd "$(dirname "$0")"
 FUND="$(pwd)"
-APP="$FUND/fundus.app"
+APP="$FUND/Fund.app"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -17,16 +17,16 @@ fi
 
 osascript -e 'tell application id "ch.fundus.app" to quit' >/dev/null 2>&1 || true
 
-echo "Baue fundus.app …"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$TMP/fundus.iconset"
-swiftc -O -target "$(uname -m)-apple-macos13.0" mac/main.swift -o "$APP/Contents/MacOS/fundus"
+echo "Baue Fund.app …"
+rm -rf "$FUND/fundus.app" "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$TMP/fund.iconset"
+swiftc -O -target "$(uname -m)-apple-macos13.0" mac/main.swift -o "$APP/Contents/MacOS/Fund"
 
 for s in 16 32 128 256 512; do
-  swift mac/symbol.swift "$TMP/fundus.iconset/icon_${s}x${s}.png" $s
-  swift mac/symbol.swift "$TMP/fundus.iconset/icon_${s}x${s}@2x.png" $((s * 2))
+  swift mac/symbol.swift "$TMP/fund.iconset/icon_${s}x${s}.png" $s
+  swift mac/symbol.swift "$TMP/fund.iconset/icon_${s}x${s}@2x.png" $((s * 2))
 done
-iconutil -c icns "$TMP/fundus.iconset" -o "$APP/Contents/Resources/fundus.icns"
+iconutil -c icns "$TMP/fund.iconset" -o "$APP/Contents/Resources/fund.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -34,12 +34,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>ch.fundus.app</string>
-  <key>CFBundleName</key><string>fundus</string>
-  <key>CFBundleDisplayName</key><string>fundus</string>
-  <key>CFBundleExecutable</key><string>fundus</string>
-  <key>CFBundleIconFile</key><string>fundus</string>
+  <key>CFBundleName</key><string>Fund</string>
+  <key>CFBundleDisplayName</key><string>Fund</string>
+  <key>CFBundleExecutable</key><string>Fund</string>
+  <key>CFBundleIconFile</key><string>fund</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>1.6.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>FundusPort</key><string>8100</string>
@@ -58,4 +58,4 @@ if ! defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q '"bundle
 fi
 
 open "$APP"
-echo "Fertig: fundus liegt im Dock und öffnet sich im eigenen Fenster."
+echo "Fertig: Fund liegt im Dock und öffnet sich im eigenen Fenster."

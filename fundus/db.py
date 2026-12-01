@@ -300,6 +300,17 @@ def init_db() -> None:
         if "blocked_until" not in p_cols:  # Pause nach Sperre; block_count: Sperren in Folge (für längere Pausen)
             c.execute("ALTER TABLE platforms ADD COLUMN blocked_until TEXT")
             c.execute("ALTER TABLE platforms ADD COLUMN block_count INTEGER NOT NULL DEFAULT 0")
+        # Lern-Feedback nur für künftige manuelle Ausblendungen (bestehende alte Ausblendungen fliessen nicht ein)
+        c.execute("""CREATE TABLE IF NOT EXISTS manual_feedback (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                         search_id INTEGER NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
+                         listing_key TEXT NOT NULL,
+                         title TEXT NOT NULL,
+                         price REAL,
+                         currency TEXT,
+                         platform TEXT,
+                         created_at TEXT NOT NULL,
+                         UNIQUE(search_id, listing_key))""")
 
 
 # ---------- Suchen ----------
@@ -813,13 +824,13 @@ def take_urgent_notices(max_age_minutes: int = 180) -> list[dict]:
 # ---------- Auktionen ----------
 
 def auctions_to_watch() -> list[dict]:
-    """Laufende Auktionen in aktiven Suchen, die passen und für die noch kein Alarm entschieden ist:
+    """Laufende Auktionen in aktiven Suchen mit eingeschalteter Meldung, für die noch kein Alarm entschieden ist:
     {search_id, key, ends_at}. Ob es reine Auktionen sind und ob sie sich lohnen, entscheidet auctions.py."""
     with connect() as c:
         return [dict(r) for r in c.execute(
             """SELECT h.search_id, l.key, l.ends_at FROM hits h JOIN listings l ON l.key = h.listing_key
                JOIN searches s ON s.id = h.search_id
-               WHERE s.active = 1 AND h.hidden = 0 AND h.ai_relevant = 1 AND h.auction_alert IS NULL
+               WHERE s.active = 1 AND s.notify_new = 1 AND h.hidden = 0 AND h.ai_relevant = 1 AND h.auction_alert IS NULL
                  AND l.auction = 1 AND l.gone_at IS NULL AND l.ends_at IS NOT NULL AND l.ends_at > ?
                ORDER BY l.ends_at""", (now(),))]
 
@@ -891,6 +902,25 @@ def mark_seen(search_id: int) -> None:
         c.execute("UPDATE hits SET is_new = 0 WHERE search_id = ?", (search_id,))
 
 
+def mark_all_seen() -> None:
+    with connect() as c:
+        c.execute("UPDATE hits SET is_new = 0 WHERE is_new = 1")
+
+
+def hit_counts(search_id: int) -> tuple[int, int]:
+    """Schnelle SQL-Zählung (gesamt, offen & passend) ohne Laden aller Inseratzeilen."""
+    with connect() as c:
+        r = c.execute(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN l.gone_at IS NULL AND h.hidden = 0
+                                        AND (h.ai_relevant IS NULL OR h.ai_relevant = 1) THEN 1 ELSE 0 END), 0) AS open_cnt
+               FROM hits h JOIN listings l ON l.key = h.listing_key
+               WHERE h.search_id = ?""",
+            (search_id,),
+        ).fetchone()
+        return int(r["total"]), int(r["open_cnt"])
+
+
 def hide_hit(search_id: int, listing_key: str) -> None:
     """Nur in dieser Suche als unpassend markieren (landet bei «Ausgefiltert», kann eingeblendet werden)."""
     with connect() as c:
@@ -898,7 +928,42 @@ def hide_hit(search_id: int, listing_key: str) -> None:
                      WHERE search_id = ? AND listing_key = ?""", (search_id, listing_key))
 
 
+def add_manual_feedback(search_id: int, listing_key: str) -> None:
+    """Merkt ein manuell ausgeblendetes Inserat als Negativ-Beispiel für die KI (nur ab sofort, nie Altlasten)."""
+    with connect() as c:
+        row = c.execute("SELECT title, price, currency, platform FROM listings WHERE key = ?", (listing_key,)).fetchone()
+        if not row:
+            return
+        c.execute(
+            """INSERT OR REPLACE INTO manual_feedback (search_id, listing_key, title, price, currency, platform, created_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (search_id, listing_key, row["title"], row["price"], row["currency"], row["platform"], now()),
+        )
+
+
+def remove_manual_feedback(search_id: int, listing_key: str) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM manual_feedback WHERE search_id = ? AND listing_key = ?", (search_id, listing_key))
+
+
+def manual_feedback_for_search(search_id: int, limit: int = 15) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute(
+            """SELECT listing_key, title, price, currency, platform, created_at
+               FROM manual_feedback WHERE search_id = ? ORDER BY id DESC LIMIT ?""",
+            (search_id, limit),
+        )]
+
+
+def clear_manual_feedback(search_id: int) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM manual_feedback WHERE search_id = ?", (search_id,))
+
+
 # ---------- Plattform-Schalter ----------
+
+DISABLED_BY_DEFAULT = {"blocket", "markt"}
+
 
 def platform_states() -> dict[str, dict]:
     with connect() as c:
@@ -907,7 +972,10 @@ def platform_states() -> dict[str, dict]:
 
 def ensure_platforms(names: list[str]) -> None:
     with connect() as c:
-        c.executemany("INSERT OR IGNORE INTO platforms (name) VALUES (?)", [(n,) for n in names])
+        c.executemany(
+            "INSERT OR IGNORE INTO platforms (name, enabled) VALUES (?, ?)",
+            [(n, 0 if n in DISABLED_BY_DEFAULT else 1) for n in names],
+        )
 
 
 def set_platform_enabled(name: str, enabled: bool) -> None:

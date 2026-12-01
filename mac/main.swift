@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         fenster = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 860),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
-        fenster.title = "fundus"
+        fenster.title = "Fund"
         fenster.titlebarAppearsTransparent = false
         fenster.minSize = NSSize(width: 420, height: 400)
         fenster.isReleasedWhenClosed = false
@@ -110,14 +110,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func hauptmenue() {
         let haupt = NSMenu()
         let app = NSMenu()
-        app.addItem(withTitle: "Über fundus", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Über Fund", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Einstellungen …", action: #selector(einstellungen), keyEquivalent: ",")
         app.addItem(.separator())
-        app.addItem(withTitle: "fundus ausblenden", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Fund ausblenden", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
-        app.addItem(withTitle: "fundus beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        haupt.addItem(withTitle: "fundus", action: nil, keyEquivalent: "").submenu = app
+        app.addItem(withTitle: "Fund beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        haupt.addItem(withTitle: "Fund", action: nil, keyEquivalent: "").submenu = app
 
         let bearb = NSMenu(title: "Bearbeiten")
         bearb.addItem(withTitle: "Widerrufen", action: Selector(("undo:")), keyEquivalent: "z")
@@ -140,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let fen = NSMenu(title: "Fenster")
         fen.addItem(withTitle: "Minimieren", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         fen.addItem(withTitle: "Schliessen", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        fen.addItem(withTitle: "fundus", action: #selector(zeigen), keyEquivalent: "0")
+        fen.addItem(withTitle: "Fund", action: #selector(zeigen), keyEquivalent: "0")
         haupt.addItem(withTitle: "Fenster", action: nil, keyEquivalent: "").submenu = fen
         NSApp.windowsMenu = fen
 

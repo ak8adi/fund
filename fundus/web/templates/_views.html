@@ -24,4 +24,4 @@
     <div class="inner">{{ list_html }}</div>
   </details>
 </div>
-<script>FundusViews.render({{ views | tojson }}, {watching: {{ 'true' if watching else 'false' }}});</script>
+<script>FundusViews.render({{ (views_json or views) | tojson }}, {watching: {{ 'true' if watching else 'false' }}});</script>

@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
             + "h1{font-size:26px;font-weight:750;letter-spacing:-.03em;margin:0 0 8px}"
             + "p{color:var(--mt);margin:0 0 18px;line-height:1.45;font-size:14.5px}"
             + "a{display:inline-block;padding:12px 24px;border-radius:999px;background:var(--ac);color:var(--on);text-decoration:none;font-weight:600;font-size:14px}</style>"
-            + "<body><div class='card'><h1>fundus</h1>"
+            + "<body><div class='card'><h1>Fund</h1>"
             + "<p>Mac nicht erreichbar.<br>Ist Tailscale eingeschaltet und der Mac wach?</p>"
             + "<a href='fundus://neu'>Neu laden</a></div></body>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
@@ -234,7 +234,7 @@ public class MainActivity extends Activity {
                     if (manual) {
                         if (!info.apkAvailable) msg = "Auf dem Mac ist noch keine APK gebaut";
                         else if (info.versionCode > installed) msg = "Neue Version v" + info.versionName + " verfügbar";
-                        else msg = "fundus v" + AppUpdater.currentVersionName(MainActivity.this) + " ist aktuell";
+                        else msg = "Fund v" + AppUpdater.currentVersionName(MainActivity.this) + " ist aktuell";
                     }
                     emitUpdateState(false, false, info, msg, manual);
                 } catch (Exception e) {
@@ -258,10 +258,10 @@ public class MainActivity extends Activity {
                     String msg;
                     switch (res) {
                         case NEEDS_INSTALL_PERMISSION:
-                            msg = "Bitte Installation für fundus erlauben, danach erneut tippen";
+                            msg = "Bitte Installation für Fund erlauben, danach erneut tippen";
                             break;
                         case UP_TO_DATE:
-                            msg = "fundus ist bereits aktuell";
+                            msg = "Fund ist bereits aktuell";
                             break;
                         case NO_APK:
                             msg = "Keine APK auf dem Mac verfügbar";

@@ -839,6 +839,24 @@ body.app .hit .thumb, body.app .vw .card2 img { -webkit-touch-callout: none; }
 }
 body.app .toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
 
+/* Dezente obere Ladeleiste beim Seitenwechsel */
+#nav-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 2.5px;
+  width: 0;
+  background: var(--ink);
+  z-index: 60;
+  opacity: 0;
+  pointer-events: none;
+}
+#nav-progress.on {
+  opacity: 1;
+  width: 78%;
+  transition: width 1.2s var(--ease), opacity .1s;
+}
+
 /* Suchformular: Wo darf das Angebot sein? */
 .where { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px 6px; margin: 0 0 12px; display: grid; gap: 6px; min-width: 0; background: var(--bg); }
 .search-form .where label.check { display: block; white-space: normal; line-height: 1.4; padding: 3px 0; }

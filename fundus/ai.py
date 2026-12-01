@@ -77,6 +77,13 @@ heisst meist Länge × Breite). Klar nicht erfüllt → req = "nein", reason nen
 → req = "unklar". WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig von den Anforderungen,
 die wertet das Programm über req selbst aus.
 """
+    if search.get("id"):
+        fb = db.manual_feedback_for_search(search["id"], limit=15)
+        if fb:
+            prompt += "\nBeispiele für Inserate, die der Nutzer bei dieser Suche manuell ausgeblendet hat (ähnliche künftig als relevant = false einstufen):\n"
+            for item in fb:
+                p = f"{item['price']:g} {item.get('currency') or 'CHF'}" if item.get("price") is not None else "Preis offen"
+                prompt += f"- {item['title']} ({p}, {item.get('platform') or ''})\n"
     return prompt + "Inserate:\n" + json.dumps(items, ensure_ascii=False)
 
 

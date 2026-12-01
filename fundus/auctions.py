@@ -137,7 +137,9 @@ def check(now: datetime | None = None) -> int:
     alerts: dict[str, tuple] = {}   # pro Inserat eine Meldung, auch wenn es in mehreren Suchen steht: die vorsichtigere
     for sid, keys in due.items():
         search = db.get_search(sid)
-        if not search:
+        if not search or not cfg["ntfy"].get("on_new", True) or not search.get("notify_new", 1):
+            for key in keys:
+                db.set_auction_alert(sid, key, "kein Alarm: Meldungen aus")
             continue
         before = {h["key"]: h for h in db.hits_for_search(sid, limit=5000) if h["key"] in keys}
         stale = _refresh(adapters, search, list(before.values()), blocked)

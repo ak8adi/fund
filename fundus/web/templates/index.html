@@ -1,122 +1,190 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="vw">
-{% set bad = health | selectattr('state', 'in', ['bad', 'zero']) | list %}
-<div class="card hero-card">
-  <div class="hero-top">
-    <span class="hero-eyebrow">Übersicht</span>
-    <a class="hero-eyebrow" style="text-decoration:none" href="/settings#plattformen">{{ health | length }} Plattformen{% if bad %} · <b>{{ bad | length }} Hinweis{{ 'e' if bad | length > 1 }}</b>{% else %} · alle aktiv{% endif %} ›</a>
-  </div>
-  <div class="hero-main">
-    <div>
-      <div class="hero-total tnum">
-        {{ rows | length }} {{ 'Suche' if rows | length == 1 else 'Suchen' }} · {{ total_open }} Angebote
-        {% if total_unseen %}<span class="pill new">{{ total_unseen }} neu</span>{% endif %}
-      </div>
-      <div class="hero-sub">
-        {% if runs %}<span>Letzter Lauf {{ runs[0].started_at | ago }}</span>{% else %}<span>Noch kein Scan gelaufen</span>{% endif %}
-        {% if next_runs %}<span>· nächster {{ next_runs[0] | clock }}</span>{% endif %}
-      </div>
-    </div>
-    <div class="hero-actions">
-      {% if rows | length > 1 %}<button type="button" class="btn small ghost" id="order-toggle">Ordnen</button>{% endif %}
-      {% if not is_app %}<a class="btn small" href="/neue-suche">＋ Neue Suche</a>{% endif %}
-    </div>
-  </div>
-</div>
-
 {% if not rows %}
-  <p class="empty">Noch keine Suche. <a href="/neue-suche">Neue Suche anlegen</a></p>
-{% endif %}
-{% set CHEV = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' %}
-{% macro strip_row(s, v, fs) %}
-  {% set hd = v.head %}
-  {% set front = v.offers | selectattr('front') | list %}
-  {% set more = v.offers | rejectattr('front') | rejectattr('ko') | rejectattr('bidding') | list %}
-  {# laufende Auktionen, die noch unter dem Wert liegen: hinten in derselben Zeile, als Gebot gekennzeichnet #}
-  {% set bids = v.offers | selectattr('bidding') | rejectattr('ko') | selectattr('under') | sort(attribute='ends_at') | list %}
-  {% set strip = (front | sort(attribute='new', reverse=true) | list) + more[:[0, 6 - front | length] | max] + bids[:2] %}
-  {% set n_new = strip | selectattr('new') | list | length %}
-  {% set f = s.id in fs.s %}
-  <div class="ov-strip{{ '' if s.active else ' paused' }}{{ ' folded' if f }}" data-id="{{ s.id }}">
-    <div class="ov-info">
-      <button type="button" class="fold" aria-expanded="{{ 'false' if f else 'true' }}" title="{{ 'Ausklappen' if f else 'Einklappen' }}" aria-label="{{ s.query }} {{ 'ausklappen' if f else 'einklappen' }}">{{ CHEV | safe }}</button>
-      <a class="gear" href="/search/{{ s.id }}#bearbeiten" title="Sucheinstellungen" aria-label="Sucheinstellungen von {{ s.query }}">⚙︎</a>
-      <button type="button" class="gear copy" title="Angebote für Gemini kopieren" aria-label="Angebote von {{ s.query }} für Gemini kopieren" onclick="fundusCopy(this, '{{ s.id }}')">⧉</button>
-      <span class="handle" aria-label="Ziehen zum Verschieben">≡</span>
-      <a class="ov-info-link" href="/search/{{ s.id }}">
-        <span class="name">{{ s.query }}</span>
-        {% if s.unseen %}<span class="pill new">{{ s.unseen }} neu</span>{% elif not s.active %}<span class="pill">pausiert</span>{% endif %}
-        <span class="pr u"><small>gebraucht ab</small>{{ price(hd.used.pay, 'CHF') if hd.used else '–' }}</span>
-        {% if hd.new or not hd.successor %}<span class="pr{{ '' if hd.new else ' none' }}"><small>neu ab</small>{{ price(hd.new.total, 'CHF') if hd.new else '–' }}</span>
-        {% else %}<span class="pr"><small>Nachfolger neu ab</small>{{ price(hd.successor.total, 'CHF') }}</span>{% endif %}
-        {% if hd.verdict and hd.verdict.against == 'neu' %}<span class="save verdict {{ hd.verdict.level }}" title="{{ hd.verdict.text }}"><span class="vt">{{ {'klar': 'lohnt sich klar', 'ja': 'lohnt sich', 'knapp': 'knapp', 'nein': 'lieber neu'}[hd.verdict.level] }} · </span>{{ '−' if hd.verdict.pct > 0 else '+' }}{{ hd.verdict.pct | abs }} %</span>
-        {% elif hd.saving_pct and hd.saving_pct > 0 %}<span class="save">−{{ hd.saving_pct }} % gebraucht</span>{% endif %}
-        <span class="meta">{{ v.counts.open }} verfügbar{% if s.last_run_at %}<br>geprüft {{ s.last_run_at | ago }}{% endif %}</span>
-      </a>
+  <div class="card hero-card">
+    <div class="hero-top">
+      <span class="hero-eyebrow">Übersicht</span>
+      <a class="hero-eyebrow" style="text-decoration:none" href="/settings#plattformen">{{ health | length }} Plattformen ›</a>
     </div>
-    {% for o in strip %}
-    <a class="ov-offer{{ ' front' if o.front }}" href="/go/{{ o.key | urlencode }}" target="_blank" rel="noopener">
-      {% if o.img %}<img src="{{ o.thumb or o.img }}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">{% else %}<span class="noimg"></span>{% endif %}
-      {% if o.new %}<span class="newtag">neu</span>{% endif %}
-      {% if o.bidding %}<span class="auctag" title="Auktion – aktuelles Gebot, Preis steht noch nicht fest">🔨 {{ o.ends_at | left }}</span>{% endif %}
-      <span class="p">{% if o.bidding %}<small>Gebot</small> {{ price(o.bid_chf, 'CHF') }}{% else %}{{ price(o.pay, 'CHF') }}{% endif %}</span>
-      <span class="t">{{ o.title }}</span>
-      <span class="m">{{ o.location or '–' }} · {{ o.platform | capitalize }}</span>
-    </a>
-    {% endfor %}
-    {% if not strip %}<div class="ov-empty">noch keine passenden Angebote</div>{% endif %}
-    {% set tl = v.timeline %}
-    {% set mx = ([1] + (tl | map(attribute='new') | list) + (tl | map(attribute='gone') | list)) | max %}
-    {% set bw = [300 / (tl | length or 1), 14] | min %}
-    <a class="ov-ana" href="/search/{{ s.id }}/analytics">
-      <span class="h">Analytics</span>
-      <svg viewBox="0 0 300 46" preserveAspectRatio="none" aria-hidden="true">
-        {% for d in tl %}
-          {% if d.new %}<rect x="{{ loop.index0 * bw + 0.5 }}" y="{{ 23 - (21 * d.new / mx) }}" width="{{ [bw - 1, 1] | max }}" height="{{ 21 * d.new / mx }}" rx="1" fill="#86c2aa"/>{% endif %}
-          {% if d.gone %}<rect x="{{ loop.index0 * bw + 0.5 }}" y="23" width="{{ [bw - 1, 1] | max }}" height="{{ 21 * d.gone / mx }}" rx="1" fill="#ee9f8b"/>{% endif %}
-        {% endfor %}
-      </svg>
-      <span class="kv">7 Tage: {{ v.week.new }} neu, {{ v.week.gone }} weg</span>
-      {% if v.band %}<span class="kv">Mitte {{ price(v.band[1], 'CHF') }}</span>{% endif %}
-      <span class="more">ansehen ›</span>
-    </a>
+    <p class="empty" style="margin-top:10px">Noch keine Suche. <a href="/neue-suche">Neue Suche anlegen</a></p>
   </div>
-{% endmacro %}
-<div class="ov">
+{% else %}
+
+{# Runde KI-Icon-Auswahlleiste (ohne Text darunter, direkt Gruppen + Einzelsuchen) #}
+<div class="icon-rail" role="tablist" aria-label="Suchen und Gruppen">
+  <button type="button" class="icon-pill active" data-tab="all" role="tab" aria-selected="true" title="Alle Suchen" aria-label="Alle Suchen">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/>
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
+    </svg>
+    {% if total_unseen %}<span class="icon-dot" aria-hidden="true"></span>{% endif %}
+  </button>
   {% for b in blocks %}
-  {% if b.name %}
-  {# Entweder-oder-Gruppe: dünne Linie links zeigt, wie weit sie reicht; Kopf gedrückt halten = ganze Gruppe ziehen #}
-  {% set gf = b.name | lower in folded.g %}
-  <section class="ov-grp{{ ' folded' if gf }}" data-group="{{ b.name }}">
-    <div class="ov-grp-head">
-      <button type="button" class="g-name" aria-expanded="{{ 'false' if gf else 'true' }}" title="{{ 'Ausklappen' if gf else 'Einklappen' }}">{{ CHEV | safe }}<span>{{ b.name }}</span></button>
-      <span class="g-sum">{{ b.rows | length }} {{ 'Suche' if b.rows | length == 1 else 'Suchen' }}{% if b.top %} · <a href="/go/{{ b.top.key | urlencode }}" target="_blank" rel="noopener" title="{{ b.top.title }}">bestes <b>{{ price(b.top.pay, 'CHF') }}</b></a>{% endif %}</span>
-      <button type="button" class="g-edit">Bearbeiten</button>
-      <span class="handle" aria-label="Gruppe verschieben">≡</span>
-      <button type="button" class="g-copy" title="Alle Angebote der Gruppe für Gemini kopieren" aria-label="Gruppe für Gemini kopieren" onclick="fundusCopy(this, '{{ b.ids | join(',') }}')">⧉</button>
-    </div>
-    {% if b.best %}
-    <div class="g-best">
-      {% for o in b.best %}
-      <a href="/go/{{ o.key | urlencode }}" target="_blank" rel="noopener" title="{{ o.title }}">
-        <b>{{ price(o.pay, 'CHF') }}</b>{% if o.cond != 'unbekannt' %} <span class="muted">{{ o.cond }}</span>{% endif %}<span class="t">{{ o.search }}</span></a>
-      {% endfor %}
-    </div>
-    {% endif %}
-    {% for s, v in b.rows %}{{ strip_row(s, v, folded) }}{% endfor %}
-  </section>
-  {% else %}
-  {% for s, v in b.rows %}{{ strip_row(s, v, folded) }}{% endfor %}
-  {% endif %}
+  {% set label = b.name if b.name else b.rows[0][0].query %}
+  <button type="button" class="icon-pill" data-tab="{{ b.key }}" role="tab" aria-selected="false" title="{{ label }}" aria-label="{{ label }}">
+    {{ b.icon_svg | safe }}
+    {% if b.unseen %}<span class="icon-dot" aria-hidden="true"></span>{% endif %}
+  </button>
   {% endfor %}
 </div>
-</div>
-{% if rows %}
-<div class="ov-foot">
-  <button type="button" class="btn small ghost" id="new-group">＋ Neue Gruppe</button>
-</div>
-{# Gruppe anlegen / bearbeiten: Blatt von unten mit Name und Auswahl der Suchen #}
+
+{# ==================== PANEL 0: ALLE ==================== #}
+<section class="focus-panel active" data-panel="all">
+  {% set bad = health | selectattr('state', 'in', ['bad', 'zero']) | list %}
+  <div class="card hero-card">
+    <div class="hero-top">
+      <span class="hero-eyebrow">Alle Suchen</span>
+      <a class="hero-eyebrow" style="text-decoration:none" href="/settings#plattformen">{{ health | length }} Plattformen{% if bad %} · <b>{{ bad | length }} Hinweis{{ 'e' if bad | length > 1 }}</b>{% else %} · alle aktiv{% endif %} ›</a>
+    </div>
+    <div class="hero-main">
+      <div>
+        <div class="hero-total tnum">
+          {{ rows | length }} {{ 'Suche' if rows | length == 1 else 'Suchen' }} · {{ total_open }} Angebote
+          {% if total_unseen %}<span class="pill new" id="all-unseen-pill">{{ total_unseen }} neu</span>{% endif %}
+        </div>
+        <div class="hero-sub">
+          {% if runs %}<span>Letzter Lauf {{ runs[0].started_at | ago }}</span>{% else %}<span>Noch kein Scan gelaufen</span>{% endif %}
+          {% if next_runs %}<span>· nächster {{ next_runs[0] | clock }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="hero-actions">
+        {% if total_unseen %}<button type="button" class="btn small ghost" id="mark-all-seen">Gesehen</button>{% endif %}
+        {% if rows | length > 1 %}<button type="button" class="btn small ghost" id="order-toggle">Ordnen</button>{% endif %}
+        {% if not is_app %}<a class="btn small" href="/neue-suche">＋ Neue Suche</a>{% endif %}
+      </div>
+    </div>
+  </div>
+
+  {% macro compact_row(s, v) %}
+    {% set hd = v.head %}
+    <div class="ov-strip ov-compact-item{{ '' if s.active else ' paused' }}" data-id="{{ s.id }}" data-unseen="{{ s.unseen or 0 }}">
+      <div class="ov-info">
+        <span class="handle" aria-label="Ziehen zum Verschieben">≡</span>
+        <a class="ov-info-link" href="/search/{{ s.id }}">
+          <span class="ov-row-left">
+            <span class="name">{{ s.query }}</span>
+            {% if s.unseen %}<span class="pill new">{{ s.unseen }} neu</span>{% elif not s.active %}<span class="pill">pausiert</span>{% endif %}
+            <span class="meta-line tnum">
+              {% if v.counts.open %}{{ v.counts.open }} verfügbar{% else %}0 offen{% endif %}
+              {% if hd.verdict and hd.verdict.against == 'neu' %}
+                · <span class="save verdict {{ hd.verdict.level }}">{{ '−' if hd.verdict.pct > 0 else '+' }}{{ hd.verdict.pct | abs }} % vs. neu</span>
+              {% elif hd.saving_pct and hd.saving_pct > 0 %}
+                · <span class="save">−{{ hd.saving_pct }} % vs. neu</span>
+              {% endif %}
+            </span>
+          </span>
+          <span class="ov-row-right tnum">
+            <span class="pr u">{{ price(hd.used.pay, 'CHF') if hd.used else '–' }}</span>
+            <span class="chev" aria-hidden="true">›</span>
+          </span>
+        </a>
+      </div>
+    </div>
+  {% endmacro %}
+
+  <div class="ov">
+    {% for b in blocks %}
+    {% if b.name %}
+    <section class="ov-grp card ov-group-card" data-group="{{ b.name }}">
+      <div class="ov-grp-head">
+        <button type="button" class="g-name" data-jump="{{ b.key }}" title="{{ b.name }} öffnen">
+          <span class="g-ico-mini">{{ b.icon_svg | safe }}</span>
+          <span>{{ b.name }}</span>
+          <span class="muted small tnum">({{ b.rows | length }})</span>
+        </button>
+        {% if b.unseen %}<span class="pill new">{{ b.unseen }} neu</span>{% endif %}
+        <button type="button" class="g-edit" data-group="{{ b.name }}">Bearbeiten</button>
+        <span class="handle" aria-label="Gruppe verschieben">≡</span>
+        <button type="button" class="g-copy" title="Gruppe für Gemini kopieren" aria-label="Gruppe für Gemini kopieren" onclick="fundusCopy(this, '{{ b.ids | join(',') }}')">⧉</button>
+      </div>
+      <div class="ov-group-rows">
+        {% for s, v in b.rows %}{{ compact_row(s, v) }}{% endfor %}
+      </div>
+    </section>
+    {% else %}
+    {% for s, v in b.rows %}{{ compact_row(s, v) }}{% endfor %}
+    {% endif %}
+    {% endfor %}
+  </div>
+
+  <div class="ov-foot">
+    <button type="button" class="btn small ghost" id="new-group">＋ Neue Gruppe</button>
+  </div>
+</section>
+
+{# ==================== PANELS 1..N: FOKUS PRO GRUPPE / EINZELSUCHE ==================== #}
+{% for b in blocks %}
+{% set label = b.name if b.name else b.rows[0][0].query %}
+<section class="focus-panel" data-panel="{{ b.key }}" hidden>
+  <div class="card focus-head-card">
+    <div class="focus-head-top">
+      <div class="focus-title-wrap">
+        <span class="focus-icon-badge" data-icon-holder="{{ b.key }}">{{ b.icon_svg | safe }}</span>
+        <div>
+          <h2 class="focus-title">{{ label }}</h2>
+          <div class="muted small tnum">
+            {% if b.name %}{{ b.rows | length }} {{ 'Suche' if b.rows | length == 1 else 'Suchen' }} · Entweder-oder-Gruppe{% else %}Einzelsuche{% endif %}
+            {% if b.unseen %} · <b>{{ b.unseen }} neu</b>{% endif %}
+          </div>
+        </div>
+      </div>
+      <div class="focus-actions">
+        <button type="button" class="btn small ghost icon-regen" data-key="{{ b.key }}" data-label="{{ label }}" data-queries='{{ (b.rows | map(attribute=0) | map(attribute="query") | list) | tojson }}' title="KI-Icon neu zeichnen">↻ Icon</button>
+        {% if b.name %}
+        <button type="button" class="btn small ghost g-edit" data-group="{{ b.name }}">Bearbeiten</button>
+        {% else %}
+        <a class="btn small ghost" href="/search/{{ b.rows[0][0].id }}#bearbeiten">⚙︎</a>
+        {% endif %}
+        <button type="button" class="btn small ghost" onclick="fundusCopy(this, '{{ b.ids | join(',') }}')">⧉ Gemini</button>
+      </div>
+    </div>
+
+    {% if b.name and b.top %}
+    <hr class="setup-divider">
+    <a class="best-deal-banner" href="/go/{{ b.top.key | urlencode }}" target="_blank" rel="noopener">
+      <div>
+        <div class="hero-eyebrow">Bester Deal in {{ b.name }}</div>
+        <div class="best-deal-title">{{ b.top.title }}</div>
+        <div class="muted small">{{ b.top.search }}{% if b.top.cond != 'unbekannt' %} · {{ b.top.cond }}{% endif %} · {{ b.top.platform | capitalize }}</div>
+      </div>
+      <div class="best-deal-price tnum">{{ price(b.top.pay, 'CHF') }}</div>
+    </a>
+    {% endif %}
+  </div>
+
+  {% for s, v in b.rows %}
+  {% set hd = v.head %}
+  <div class="card focus-search-card">
+    <div class="focus-search-head">
+      <a href="/search/{{ s.id }}" class="focus-search-link">
+        <div>
+          <div class="focus-search-name">
+            {{ s.query }}
+            {% if s.unseen %}<span class="pill new">{{ s.unseen }} neu</span>{% elif not s.active %}<span class="pill">pausiert</span>{% endif %}
+          </div>
+          <div class="muted small tnum">
+            ab <b>{{ price(hd.used.pay, 'CHF') if hd.used else '–' }}</b>
+            {% if hd.new %} · neu {{ price(hd.new.total, 'CHF') }}{% elif hd.successor %} · Nachfolger {{ price(hd.successor.total, 'CHF') }}{% endif %}
+            {% if hd.verdict and hd.verdict.against == 'neu' %} · <span class="save verdict {{ hd.verdict.level }}">{{ '−' if hd.verdict.pct > 0 else '+' }}{{ hd.verdict.pct | abs }} %</span>
+            {% elif hd.saving_pct and hd.saving_pct > 0 %} · <span class="save">−{{ hd.saving_pct }} %</span>{% endif %}
+            · {{ v.counts.open }} offen
+          </div>
+        </div>
+        <span class="btn small outlined">Öffnen ›</span>
+      </a>
+    </div>
+    <div class="lazy-offers" data-sid="{{ s.id }}" data-limit="{{ 3 if b.name else 4 }}">
+      <p class="muted small" style="margin:8px 0 0">Lädt Top-Angebote …</p>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endfor %}
+
+{# Gruppe anlegen / bearbeiten: Bottom-Sheet #}
 <dialog id="grp-dlg" class="sheet">
   <form id="grp-form">
     <h3 id="grp-title">Neue Gruppe</h3>
@@ -136,5 +204,103 @@
   </form>
 </dialog>
 {% endif %}
-<script src="/static/reorder.js?v=6"></script>
+</div>
+
+<script src="/static/reorder.js?v=7"></script>
+<script>
+(() => {
+  const pills = [...document.querySelectorAll('.icon-rail .icon-pill')];
+  const panels = [...document.querySelectorAll('.focus-panel')];
+  if (!pills.length) return;
+
+  async function loadOffers(panel) {
+    const slots = panel.querySelectorAll('.lazy-offers:not([data-loaded="1"])');
+    await Promise.all([...slots].map(async slot => {
+      slot.dataset.loaded = '1';
+      try {
+        const html = await fetch(`/api/overview/offers/${slot.dataset.sid}?limit=${slot.dataset.limit || 3}`).then(r => r.text());
+        slot.innerHTML = html;
+      } catch (e) {
+        slot.innerHTML = '<p class="muted small">Konnte Angebote nicht laden.</p>';
+      }
+    }));
+  }
+
+  function selectTab(key) {
+    if (document.body.classList.contains('ordering') && key !== 'all') return;
+    pills.forEach(p => {
+      const on = p.dataset.tab === key;
+      p.classList.toggle('active', on);
+      p.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    panels.forEach(sec => {
+      const on = sec.dataset.panel === key;
+      sec.hidden = !on;
+      sec.classList.toggle('active', on);
+      if (on && key !== 'all') loadOffers(sec);
+    });
+    try { sessionStorage.setItem('fund-ov-tab', key); } catch (e) {}
+  }
+
+  pills.forEach(p => p.addEventListener('click', () => selectTab(p.dataset.tab)));
+  document.querySelectorAll('[data-jump]').forEach(b => b.addEventListener('click', e => {
+    if (document.body.classList.contains('ordering')) return;
+    e.preventDefault();
+    selectTab(b.dataset.jump);
+    scrollTo({top: 0, behavior: 'smooth'});
+  }));
+
+  // Beim Starten letzten Tab wiederherstellen (wenn vorhanden)
+  try {
+    const saved = sessionStorage.getItem('fund-ov-tab');
+    if (saved && pills.some(p => p.dataset.tab === saved)) selectTab(saved);
+  } catch (e) {}
+
+  // Ordnen-Button wechselt automatisch auf «Alle»
+  const orderBtn = document.getElementById('order-toggle');
+  if (orderBtn) orderBtn.addEventListener('click', () => selectTab('all'), true);
+
+  // Alle als gesehen markieren
+  const seenBtn = document.getElementById('mark-all-seen');
+  if (seenBtn) seenBtn.addEventListener('click', async () => {
+    await fetch('/overview/mark-seen', {method: 'POST', headers: {'X-Requested-With': '1'}});
+    document.querySelectorAll('.icon-dot, #all-unseen-pill, .ov .pill.new, .focus-panel .pill.new').forEach(el => el.remove());
+    seenBtn.remove();
+    if (window.fundusToast) window.fundusToast('Alle als gesehen markiert');
+  });
+
+  // KI-Icon neu generieren
+  document.querySelectorAll('.icon-regen').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '…';
+      try {
+        const res = await fetch('/api/icons/regenerate', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            key: btn.dataset.key,
+            label: btn.dataset.label,
+            queries: JSON.parse(btn.dataset.queries || '[]')
+          })
+        }).then(r => r.json());
+        if (res.ok && res.svg) {
+          document.querySelectorAll(`.icon-pill[data-tab="${btn.dataset.key}"], [data-icon-holder="${btn.dataset.key}"], [data-jump="${btn.dataset.key}"] .g-ico-mini`).forEach(el => {
+            const dot = el.querySelector('.icon-dot');
+            el.innerHTML = res.svg;
+            if (dot) el.appendChild(dot);
+          });
+          if (window.fundusToast) window.fundusToast('Icon aktualisiert');
+        }
+      } catch (e) {
+        if (window.fundusToast) window.fundusToast('Icon-Erstellung fehlgeschlagen');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = old;
+      }
+    });
+  });
+})();
+</script>
 {% endblock %}

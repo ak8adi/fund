@@ -136,7 +136,7 @@ def test_overview_is_cached_until_data_changes():
 
 
 def test_fold_rows_and_groups():
-    """Übersicht: Suche und Gruppe einklappen – Zustand auf dem Server, überlebt Neuladen und Umbenennen der Gruppe."""
+    """Übersicht: Gruppen-Auswahl & Server-Status überlebt Neuladen und Umbenennen der Gruppe."""
     from fastapi.testclient import TestClient
     from fundus.web import app as webapp
     a, b = (db.save_search({"query": q}) for q in ("alpha", "beta"))
@@ -145,11 +145,12 @@ def test_fold_rows_and_groups():
         assert client.post("/overview/fold", json={"search": a, "folded": True}).json() == {"ok": True}
         client.post("/overview/fold", json={"group": "Wahl", "folded": True})
         page = client.get("/").text
-        assert f'class="ov-strip folded" data-id="{a}"' in page
-        assert f'class="ov-strip" data-id="{b}"' in page
-        assert 'class="ov-grp folded" data-group="Wahl"' in page and "1 Suche" in page
+        assert f'data-id="{a}"' in page
+        assert f'data-id="{b}"' in page
+        assert 'data-group="Wahl"' in page and 'data-tab="g:wahl"' in page
         client.post("/groups", json={"old": "wahl", "name": "Auswahl", "ids": [b]})
-        assert 'class="ov-grp folded" data-group="Auswahl"' in client.get("/").text
+        renamed = client.get("/").text
+        assert 'data-group="Auswahl"' in renamed and 'data-tab="g:auswahl"' in renamed
         client.post("/overview/fold", json={"search": a, "folded": False})
         assert client.post("/overview/fold", json={"folded": True}).status_code == 400
     assert db.folded() == {"s": set(), "g": {"auswahl"}}

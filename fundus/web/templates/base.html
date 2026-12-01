@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>{% block title %}fundus{% endblock %}</title>
+  <title>{% block title %}Fund{% endblock %}</title>
   <meta name="theme-color" content="#f5f5f2">
   <script>
     (() => {
@@ -15,23 +15,25 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23141413'/%3E%3Ccircle cx='14' cy='14' r='6.5' fill='none' stroke='%23f5f5f2' stroke-width='2.6'/%3E%3Cpath d='M19 19l5 5' stroke='%23f5f5f2' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=20">
-  <link rel="stylesheet" href="/static/views.css?v=14">
-  <script src="/static/views.js?v=4"></script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='26' fill='%23141413'/%3E%3Cpath d='M31 35A31 31 0 0 1 73 77' fill='none' stroke='%238e8e93' stroke-width='6' stroke-linecap='round' opacity='.55'/%3E%3Cpath d='M31 49A18 18 0 0 1 59 77' fill='none' stroke='%238e8e93' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='36' cy='72' r='9.5' fill='%23f5f5f2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css?v=21">
+  <link rel="stylesheet" href="/static/views.css?v=15">
+  <script src="/static/views.js?v=5"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
 </head>
 <body class="{{ 'app' if is_app }}">
+  <div id="nav-progress" aria-hidden="true"></div>
   {% set path = request.url.path %}
   <header class="top">
     <div class="top-inner">
       <a href="/" class="brand-wrap">
         <svg class="brand-icon" viewBox="0 0 108 108" width="34" height="34" aria-hidden="true">
           <rect width="108" height="108" rx="30" fill="var(--surface-2)"/>
-          <circle cx="48" cy="48" r="20" fill="none" stroke="var(--ink)" stroke-width="9"/>
-          <path d="M63 63l19 19" stroke="var(--ink)" stroke-width="9.5" stroke-linecap="round"/>
+          <path d="M 31,35 A 31,31 0 0 1 73,77" fill="none" stroke="var(--muted)" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
+          <path d="M 31,49 A 18,18 0 0 1 59,77" fill="none" stroke="var(--muted)" stroke-width="6" stroke-linecap="round"/>
+          <circle cx="36" cy="72" r="9.5" fill="var(--ink)"/>
         </svg>
-        <span class="brand">{% if is_app and path == '/settings' %}Setup{% elif is_app and path == '/neue-suche' %}Neue Suche{% else %}fundus{% endif %}</span>
+        <span class="brand">{% if is_app and path == '/settings' %}Setup{% elif is_app and path == '/neue-suche' %}Neue Suche{% else %}Fund{% endif %}</span>
       </a>
       <nav class="tabs" aria-label="Hauptnavigation">
         <a href="/" class="{{ 'here' if path == '/' or path.startswith('/search') }}">Übersicht</a>
@@ -111,6 +113,18 @@
       window.syncFundusTheme();
     })();
 
+    // Dezentes Lade-Feedback beim Navigieren auf interne Seiten
+    (() => {
+      const bar = document.getElementById('nav-progress');
+      document.addEventListener('click', e => {
+        const a = e.target.closest('a[href]');
+        if (!a || e.defaultPrevented || a.target === '_blank') return;
+        const href = a.getAttribute('href') || '';
+        if (href.startsWith('/') && !href.startsWith('/go/')) bar.classList.add('on');
+      });
+      addEventListener('pageshow', () => bar.classList.remove('on'));
+    })();
+
     (() => {
       let toastTimer = 0;
       window.fundusToast = msg => {
@@ -165,7 +179,7 @@
     // Herunterziehen zum Aktualisieren
     (() => {
       const ptr = document.getElementById('ptr'); let y0 = null, dy = 0;
-      addEventListener('touchstart', e => { y0 = scrollY <= 0 && !e.target.closest('.ov-info, .ov-grp-head, dialog') && !document.body.classList.contains('ordering') && !document.querySelector('dialog[open]') ? e.touches[0].clientY : null; dy = 0; }, {passive: true});
+      addEventListener('touchstart', e => { y0 = scrollY <= 0 && !e.target.closest('.ov-info, .ov-grp-head, .icon-rail, dialog') && !document.body.classList.contains('ordering') && !document.querySelector('dialog[open]') ? e.touches[0].clientY : null; dy = 0; }, {passive: true});
       addEventListener('touchmove', e => {
         if (y0 === null || document.body.classList.contains('reordering')) return;
         dy = Math.max(0, e.touches[0].clientY - y0);
