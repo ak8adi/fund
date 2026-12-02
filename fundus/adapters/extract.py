@@ -274,8 +274,14 @@ def _richness(l: Listing) -> int:
     return sum(x is not None for x in (l.price, l.image, l.location, l.posted_at, l.seller.name))
 
 
-RESERVED_RE = re.compile(r'"(?:isReserved|reserved)"\s*:\s*true|class="[^"]*\b(?:is-reserved|reserved-badge)[^"]*"'
-                         r'|class="pvap-reserved-title"[^>]*>\s*Reserviert', re.I)
+RESERVED_RE = re.compile(
+    r'"(?:isReserved|reserved)"\s*:\s*true'
+    r'|class="[^"]*\b(?:is-reserved|reserved-badge)[^"]*"'
+    r'|class="pvap-reserved-title"[^>]*>\s*Reserviert'
+    r'|"advertStatus"\s*:\s*\{[^}]*"id"\s*:\s*"reserved"'
+    r'|data-testid="contact-(?:box|form)-price-box-price-label"[^>]*>\s*RESERVIERT\b',
+    re.I,
+)
 # Kleinanzeigen mobil: <div class="badge-unavailable"><i class="icon … icon-reserved-flag-…"></i> Reserviert </div>
 UNAVAILABLE_RE = re.compile(r'class="badge-unavailable"[^>]*>(.{0,300}?)</div>', re.S)
 # Blocket: <div class="badge--negative font-bold mb-16">Inaktiv</div> bzw. <div class="badge--warning ...">Såld</div>
@@ -285,6 +291,10 @@ BLOCKET_BADGE_RE = re.compile(
 )
 SCHEMA_GONE_RE = re.compile(
     r'"availability"\s*:\s*"https?://schema\.org/(?:SoldOut|OutOfStock|Discontinued)"',
+    re.I,
+)
+WILLHABEN_GONE_RE = re.compile(
+    r'"advertStatus"\s*:\s*\{[^}]*"id"\s*:\s*"(?:deleted|expired|inactive|sold|deactivated|removed)"',
     re.I,
 )
 GONE_WORDS = re.compile(
@@ -302,7 +312,7 @@ def status_from_page(page: str) -> str | None:
             return "reserved"
         if GONE_WORDS.search(badge) or "trash" in badge:
             return "gone"
-    if SCHEMA_GONE_RE.search(page):
+    if SCHEMA_GONE_RE.search(page) or WILLHABEN_GONE_RE.search(page):
         return "gone"
     return "reserved" if RESERVED_RE.search(page) else None
 
@@ -322,8 +332,26 @@ def extract_description_from_page(page: str, platform: str) -> str | None:
             return html_lib.unescape(text).strip()
 
     if platform == "willhaben":
+        for blob in json_blobs(page):
+            for d in walk(blob):
+                ad = d.get("advertDetails")
+                if not isinstance(ad, dict):
+                    continue
+                attrs = (ad.get("attributes") or {}).get("attribute")
+                if not isinstance(attrs, list):
+                    continue
+                by_name = {a.get("name"): a.get("values") for a in attrs if isinstance(a, dict)}
+                for key in ("DESCRIPTION", "BODY_DYN"):
+                    vals = by_name.get(key)
+                    if isinstance(vals, list) and vals:
+                        raw = "\n".join(str(v) for v in vals if isinstance(v, str))
+                        raw = re.sub(r"<br\s*/?>|</p>", "\n", raw, flags=re.I)
+                        raw = re.sub(r"<[^>]+>", " ", raw)
+                        clean = html_lib.unescape(raw).strip()
+                        if len(clean) > 5:
+                            return clean
         m = re.search(
-            r'(?:id="attribute-description-text-[^"]*"|data-testid="ad-description"[^>]*|class="[^"]*description[^"]*")[^>]*>(.*?)</(?:div|section|p)>',
+            r'(?:id="attribute-description-text-[^"]*"|data-testid="ad-description")[^>]*>(.*?)</(?:div|section|p)>',
             page,
             re.DOTALL | re.I,
         )
@@ -332,8 +360,9 @@ def extract_description_from_page(page: str, platform: str) -> str | None:
             text = re.sub(r'<br\s*/?>', '\n', text)
             text = re.sub(r'<[^>]+>', ' ', text)
             clean = html_lib.unescape(text).strip()
-            if len(clean) > 10:
+            if len(clean) > 5:
                 return clean
+        return None
 
     if platform == "ricardo":
         for blob in json_blobs(page):

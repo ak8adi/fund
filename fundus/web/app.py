@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, advisor, ai, area, db, icons, newprice, runner, scoring
 from ..adapters import all_adapters, adapter_for_source
 from ..adapters.base import BlockedError, GoneError, fetch_html
-from ..adapters.extract import extract_description_from_page, shipping_from_page
+from ..adapters.extract import extract_description_from_page, shipping_from_page, status_from_page
 from ..config import get_config, save_settings
 from ..matching import clean_alts, excluded, matches_search
 from .. import notify
@@ -295,7 +295,13 @@ def get_listing_description(key: str):
         adapter = adapter_for_source(all_adapters(get_config()), listing["platform"])
         if adapter:
             fetcher = adapter.platform_cfg().get("fetcher", "http") if hasattr(adapter, "platform_cfg") else "http"
-            page = fetch_html(listing["url"], fetcher)
+            page = fetch_html(listing["url"], fetcher, impersonate=runner.STATUS_CLIENT.get(listing["platform"], "chrome"))
+            st = status_from_page(page)
+            if st == "gone":
+                db.mark_listing_gone(key)
+                return HTMLResponse("Inserat nicht mehr verfügbar (verkauft oder gelöscht).")
+            if st == "reserved":
+                db.set_listing_reserved(key, True)
             ai.apply_platform_shipping(key, shipping_from_page(page, listing["platform"]))
             desc = extract_description_from_page(page, listing["platform"])
             if desc:

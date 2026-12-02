@@ -469,7 +469,13 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
 
                 adapter = adapter_for_source(adapters, hit["platform"])
                 fetcher = adapter.platform_cfg().get("fetcher", "http") if hasattr(adapter, "platform_cfg") else "http"
-                page = fetch_html(url, fetcher)
+                page = fetch_html(url, fetcher, impersonate=STATUS_CLIENT.get(hit["platform"], "chrome"))
+                st = status_from_page(page)
+                if st == "gone":
+                    db.mark_listing_gone(key)
+                    continue
+                if st == "reserved":
+                    db.set_listing_reserved(key, True)
                 desc = extract_description_from_page(page, hit["platform"])
 
                 if desc:
@@ -509,7 +515,13 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                     time.sleep(random.uniform(2, 4))
                     adapter = adapter_for_source(adapters, hit["platform"])
                     fetcher = adapter.platform_cfg().get("fetcher", "http") if hasattr(adapter, "platform_cfg") else "http"
-                    page = fetch_html(hit["url"], fetcher)
+                    page = fetch_html(hit["url"], fetcher, impersonate=STATUS_CLIENT.get(hit["platform"], "chrome"))
+                    st = status_from_page(page)
+                    if st == "gone":
+                        db.mark_listing_gone(hit["key"])
+                        continue
+                    if st == "reserved":
+                        db.set_listing_reserved(hit["key"], True)
                     desc = extract_description_from_page(page, hit["platform"])
 
                     if desc:

@@ -75,6 +75,8 @@ def ko_reason(h: dict, pay: float | None = None, reference: float | None = None,
         return "nicht mehr in den Suchergebnissen"
     if scoring.is_defective(h, search):
         return "defekt / beschädigt"
+    if scoring.is_placeholder_price(h, reference):
+        return "Platzhalterpreis"
     if h.get("ai_req") == "nein":
         return "Anforderung nicht erfüllt"
     if h.get("trust_level") == "warn":
@@ -104,6 +106,8 @@ def pareto(offers: list[dict]) -> None:
     Preis steht nicht fest). Sehr günstige Spezialangebote (cheap_risk) bekommen eine eigene Front, damit sie
     weder ausgeschlossen werden noch reguläre Top-Angebote komplett verdrängen."""
     pool = [o for o in offers if not o["ko"] and o["value"] is not None and not o.get("bidding") and not o.get("unverified")]
+    if any(o.get("req") == "ja" for o in pool):
+        pool = [o for o in pool if o.get("req") != "unklar"]
     _mark_front([o for o in pool if not o.get("cheap_risk")])
     _mark_front([o for o in pool if o.get("cheap_risk")])
 
@@ -389,7 +393,7 @@ def _build(search_id: int) -> dict:
     if deliv.pending():  # neue Orte (Gebiet, Fahrzeit) im Hintergrund nachschlagen
         deliv.resolve_pending(dcfg)
     pareto(offers)
-    offers.sort(key=lambda o: (not o["front"], -(o["ratio"] or 0), o["pay"]))
+    offers.sort(key=lambda o: (not o["front"], bool(o.get("cheap_risk")), -(o["ratio"] or 0), o["pay"]))
     missed = _missed(hits, fx, reference, year, new_price, offers)
     head = price_head(search, offers)
 
@@ -437,7 +441,7 @@ def grouped(rows: list[tuple[dict, dict]]) -> list[dict]:
         if b["name"]:
             # bester Deal über alle Suchen der Gruppe: Wert ÷ Preis ist über Produkte hinweg vergleichbar
             pool = [{**o, "search": s["query"], "search_id": s["id"]} for s, v in b["rows"] for o in v["offers"] if o["front"]]
-            ranked = sorted(pool, key=lambda o: -(o["ratio"] or 0))
+            ranked = sorted(pool, key=lambda o: (bool(o.get("cheap_risk")), -(o["ratio"] or 0)))
             b["top"] = ranked[0] if ranked else None     # für die eingeklappte Gruppe
             if len(b["rows"]) > 1:
                 b["best"] = ranked[:6]

@@ -52,6 +52,20 @@ def wants_defective(search: dict | None) -> bool:
     return bool(_WANT_DEFECT_RE.search(text))
 
 
+_PLACEHOLDER_PRICE_RE = re.compile(
+    r"\b(platzhalter|symbolpreis|scheinpreis|preis\s+ist\s+platzhalter|preis\s+auf\s+anfrage)\b",
+    re.I,
+)
+
+
+def is_placeholder_price(h: dict, reference: float | None = None) -> bool:
+    """1-EUR/1-CHF-Platzhalterpreise (z.B. '1 € VB') oder von der KI erkannte Platzhalterpreise."""
+    if _PLACEHOLDER_PRICE_RE.search(h.get("ai_reason") or ""):
+        return True
+    raw = listing_price(h)
+    return raw is not None and raw <= 1.0 and reference is not None and reference >= 15
+
+
 def is_defective(h: dict, search: dict | None = None) -> bool:
     """True, wenn das Inserat defekt/beschädigt ist (ausser der Nutzer sucht ausdrücklich danach)."""
     if wants_defective(search):
@@ -140,6 +154,9 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
     if is_defective(h, search):
         score = 0
         parts.append("defekt – ausgeschlossen")
+    elif is_placeholder_price(h, market):
+        score = 0
+        parts.append("Platzhalterpreis – ausgeschlossen")
     elif unverified_description(h):
         score = min(score, 59)
         parts.append("Beschreibung nicht prüfbar – Zustand/Mängel im Inserat prüfen")

@@ -304,11 +304,15 @@ def evaluate_listings(search_id: int) -> int:
         try:
             time.sleep(random.uniform(1, 2))
             adapter = adapter_for_source(adapters, h["platform"])
-            page = fetch_html(h["url"], adapter.platform_cfg().get("fetcher", "http"))
-            if status_from_page(page) == "gone":
+            imp = "chrome_android" if h["platform"] == "kleinanzeigen" else "chrome"
+            page = fetch_html(h["url"], adapter.platform_cfg().get("fetcher", "http"), impersonate=imp)
+            st = status_from_page(page)
+            if st == "gone":
                 db.mark_listing_gone(h["key"])
                 h["_gone"] = True
                 continue
+            if st == "reserved":
+                db.set_listing_reserved(h["key"], True)
             desc = extract_description_from_page(page, h["platform"])
             if desc:
                 db.update_listing_description(h["key"], desc)
@@ -415,7 +419,14 @@ def _fetch_images(h: dict, adapters) -> list[tuple[str, bytes]]:
     if h["platform"] in _DETAIL_IMAGE_PLATFORMS:
         try:
             adapter = adapter_for_source(adapters, h["platform"])
-            page = fetch_html(h["url"], adapter.platform_cfg().get("fetcher", "http"))
+            imp = "chrome_android" if h["platform"] == "kleinanzeigen" else "chrome"
+            page = fetch_html(h["url"], adapter.platform_cfg().get("fetcher", "http"), impersonate=imp)
+            st = status_from_page(page)
+            if st == "gone":
+                db.mark_listing_gone(h["key"])
+                return []
+            if st == "reserved":
+                db.set_listing_reserved(h["key"], True)
             urls = listing_images(page, h["platform"], h["external_id"])
             apply_platform_shipping(h["key"], shipping_from_page(page, h["platform"]), rescore=False)
         except GoneError:

@@ -27,6 +27,7 @@ BLOCK_MARKERS = ("cf-challenge", "challenge-platform", "captcha", "Access Denied
 # Plattformen, die gelöschte Inserate nicht mit 404 melden, sondern auf eine Übersicht umleiten
 GONE_MARKERS = ("srchrslt-adexpired",     # Kleinanzeigen (Desktop): «Die gewünschte Anzeige ist nicht mehr verfügbar.»
                 "Die gewünschte Anzeige ist nicht mehr verfügbar")  # Kleinanzeigen (mobil): Umleitung auf die Kategorie
+_DETAIL_PATH_SEGMENTS = ("/s-anzeige/", "/d/", "/vi/", "/item/", "/a/")
 
 
 class AdapterError(Exception):
@@ -164,10 +165,23 @@ def fetch_html(url: str, fetcher: str = "http", headers: dict | None = None, imp
         raise GoneError(f"HTTP {resp.status_code} für {url}")
     if resp.status_code >= 400:
         raise AdapterError(f"HTTP {resp.status_code} für {url}")
+    _check_redirect_gone(url, getattr(resp, "url", None))
     text = resp.text
     _check_blocked(text)
     _check_gone(text, url)
     return text
+
+
+def _check_redirect_gone(requested_url: str, final_url: str | None) -> None:
+    if not final_url:
+        return
+    req = urlsplit(requested_url)
+    fin = urlsplit(str(final_url))
+    if "fromexpiredadid=" in fin.query.lower():
+        raise GoneError(f"Inserat abgelaufen/umgeleitet: {requested_url} -> {final_url}")
+    for seg in _DETAIL_PATH_SEGMENTS:
+        if seg in req.path and seg not in fin.path:
+            raise GoneError(f"Inserat nicht mehr verfügbar (umgeleitet): {requested_url} -> {final_url}")
 
 
 def _check_gone(html: str, url: str) -> None:
@@ -192,8 +206,11 @@ def _fetch_with_browser(url: str) -> str:
             page = browser.new_page(locale="de-CH", user_agent=random.choice(USER_AGENTS))
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
             page.wait_for_timeout(2500)
+            final_url = page.url
             html = page.content()
         finally:
             browser.close()
+    _check_redirect_gone(url, final_url)
     _check_blocked(html)
+    _check_gone(html, url)
     return html
