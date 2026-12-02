@@ -999,6 +999,19 @@ def api_advisor_reset(scope_key: str):
     return JSONResponse({"ok": True})
 
 
+@app.post("/mcp")
+async def mcp_http_endpoint(request: Request):
+    """Streamable-HTTP MCP-Endpunkt für Antigravity/Clients im selben Netz."""
+    from fastapi import Response
+    from .. import mcp_server
+
+    body = await request.json()
+    resp = mcp_server.handle_jsonrpc(body)
+    if resp is None:
+        return Response(status_code=202)
+    return JSONResponse(resp)
+
+
 @app.get("/neue-suche", response_class=HTMLResponse)
 def new_search_page(request: Request):
     return templates.TemplateResponse(request, "neue_suche.html", _ctx(
