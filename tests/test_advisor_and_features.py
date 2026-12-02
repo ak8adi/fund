@@ -284,3 +284,5 @@ def test_setup_no_blue_dot_and_pot_style_updater():
         assert "update-status-line" in settings_html
         assert "ist bereits aktuell" in settings_html
         assert 'id="browser-apk-row"' not in settings_html
+        assert settings_html.index("window.fundusIsDark =") < settings_html.index("window.fundusIsDark()")
+        assert settings_html.index("window.fundusToast =") < settings_html.index("const hasNativeUpdater")

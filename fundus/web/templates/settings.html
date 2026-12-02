@@ -202,27 +202,31 @@
     </details>
   </div>
 </section>
+{% endblock %}
 
+{% block scripts %}
 <script>
 (() => {
   const oledBtn = document.getElementById('oled-switch');
   const autoBtn = document.getElementById('theme-auto-btn');
   const modeHint = document.getElementById('theme-mode-hint');
 
-  function refreshThemeControls() {
-    const dark = window.fundusIsDark();
-    oledBtn.classList.toggle('on', dark);
-    oledBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
-    let pref = null;
-    try { pref = localStorage.getItem('fundus-theme'); } catch (e) {}
-    modeHint.textContent = pref === 'dark' ? 'Manuell: OLED Dark Mode'
-      : pref === 'light' ? 'Manuell: Hell'
-      : 'Folgt den Geräteeinstellungen';
+  if (oledBtn && autoBtn && modeHint && typeof window.fundusIsDark === 'function') {
+    function refreshThemeControls() {
+      const dark = window.fundusIsDark();
+      oledBtn.classList.toggle('on', dark);
+      oledBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      let pref = null;
+      try { pref = localStorage.getItem('fundus-theme'); } catch (e) {}
+      modeHint.textContent = pref === 'dark' ? 'Manuell: OLED Dark Mode'
+        : pref === 'light' ? 'Manuell: Hell'
+        : 'Folgt den Geräteeinstellungen';
+    }
+    oledBtn.addEventListener('click', () => window.syncFundusTheme(window.fundusIsDark() ? 'light' : 'dark'));
+    autoBtn.addEventListener('click', () => window.syncFundusTheme('auto'));
+    document.addEventListener('fundus-theme-changed', refreshThemeControls);
+    refreshThemeControls();
   }
-  oledBtn.addEventListener('click', () => window.syncFundusTheme(window.fundusIsDark() ? 'light' : 'dark'));
-  autoBtn.addEventListener('click', () => window.syncFundusTheme('auto'));
-  document.addEventListener('fundus-theme-changed', refreshThemeControls);
-  refreshThemeControls();
 
   // Toast für ?saved= / ?test=
   const params = new URLSearchParams(location.search);
