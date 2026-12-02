@@ -123,3 +123,19 @@ def test_advisor_briefing_chat_and_memory(monkeypatch):
         # Gelernte Präferenzen fliessen direkt in künftige Scan-Prompts ein
         prompt = ai._facts_prompt(db.get_search(sid), [{"key": "tutti:2", "title": "Trust Bar 22m"}])
         assert "zwingend 24m Leinen" in prompt
+
+
+def test_sparkle_toast_css_and_friendly_gemini_error():
+    import httpx
+    static_dir = Path(__file__).resolve().parent.parent / "fundus" / "web" / "static"
+    style_css = (static_dir / "style.css").read_text(encoding="utf-8")
+    views_css = (static_dir / "views.css").read_text(encoding="utf-8")
+    assert "width: 16px !important;" in style_css
+    assert ".vw svg:not(.ai-sparkle)" in views_css
+
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent")
+    resp = httpx.Response(429, request=req)
+    exc = httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)
+    msg = ai._friendly_gemini_error(exc)
+    assert "429" in msg
+    assert "generativelanguage.googleapis.com" not in msg

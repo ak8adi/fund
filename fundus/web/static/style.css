@@ -872,12 +872,15 @@ body.app .hit .thumb, body.app .vw .card2 img { -webkit-touch-callout: none; }
   z-index: 50;
   background: var(--ink);
   color: var(--bg);
-  padding: 10px 18px;
-  border-radius: 999px;
+  padding: 11px 16px;
+  border-radius: 16px;
   font-size: 13px;
+  line-height: 1.4;
   font-weight: 600;
   box-shadow: var(--shadow-hover);
-  max-width: calc(100vw - 32px);
+  width: max-content;
+  max-width: min(calc(100vw - 32px), 380px);
+  overflow-wrap: anywhere;
   text-align: center;
 }
 body.app .toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
@@ -943,8 +946,12 @@ body.app .toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
   font-weight: 700;
   letter-spacing: -.01em;
   color: var(--ink);
+  white-space: nowrap;
 }
 .ai-sparkle {
+  width: 16px !important;
+  height: 16px !important;
+  display: block;
   color: #7c5cff;
   flex: none;
   filter: drop-shadow(0 0 6px rgba(124, 92, 255, .35));

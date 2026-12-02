@@ -168,7 +168,7 @@
 .vw details.view[open] > summary::before { transform: rotate(90deg); }
 .vw details.view > summary .muted, .vw section.view > h3 .muted { font-weight: 400; font-size: 13px; }
 .vw .view > .inner { padding: 0 18px 16px; }
-.vw svg { width: 100%; height: auto; display: block; overflow: visible; }
+.vw svg:not(.ai-sparkle) { width: 100%; height: auto; display: block; overflow: visible; }
 .vw svg text { fill: var(--muted); font-size: 11px; font-family: inherit; }
 .vw svg .grid { stroke: var(--line); }
 .vw svg .dot { cursor: pointer; }

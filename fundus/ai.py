@@ -20,9 +20,9 @@ from .notify import image_url, notify_top_hits
 log = logging.getLogger(__name__)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
-MODELS_SMART = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite")
-MODELS_PRO = ("gemini-pro-latest", "gemini-3.1-pro-preview", "gemini-3.8-flash")
+MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest")
+MODELS_SMART = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+MODELS_PRO = ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 
 def _advisor_prefs(search: dict | None) -> str:
@@ -117,6 +117,21 @@ WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig 
     return prompt + "Inserate:\n" + json.dumps(items, ensure_ascii=False)
 
 
+def _friendly_gemini_error(exc: Exception | None) -> str:
+    """Macht Gemini-API-Fehler für Nutzer lesbar (ohne URLs oder Stacktraces)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code == 429:
+            return "Gemini-Limit erreicht (429) – bitte kurz warten und nochmals versuchen"
+        if code in (401, 403):
+            return "Gemini API-Schlüssel ungültig oder nicht freigeschaltet"
+        if code >= 500:
+            return "Gemini ist gerade überlastet – bitte gleich nochmals versuchen"
+    if isinstance(exc, httpx.TimeoutException):
+        return "Gemini antwortet zu langsam (Timeout) – bitte nochmals versuchen"
+    return "Gemini derzeit nicht erreichbar – bitte später nochmals versuchen"
+
+
 def _gemini_json(prompt: str, system_instruction: str, api_key: str,
                  models: tuple[str, ...] = MODELS_FAST,
                  images: list[tuple[str, bytes]] | None = None, timeout: float = 60):
@@ -144,7 +159,7 @@ def _gemini_json(prompt: str, system_instruction: str, api_key: str,
                 if not transient:
                     break
                 time.sleep(3)
-    raise RuntimeError(f"Gemini nicht erreichbar: {last_exc}")
+    raise RuntimeError(_friendly_gemini_error(last_exc))
 
 
 _SCAM_NOTE = re.compile(r"(?<!kein )(?<!keine )(?<!nicht )\b(betrug|betrüg|scam|fake|abzocke|fälschung)", re.I)
