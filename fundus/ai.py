@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -19,6 +20,25 @@ from .notify import image_url, notify_top_hits
 log = logging.getLogger(__name__)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
+MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+MODELS_SMART = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite")
+MODELS_PRO = ("gemini-pro-latest", "gemini-3.1-pro-preview", "gemini-3.8-flash")
+
+
+def _advisor_prefs(search: dict | None) -> str:
+    """Liest gelernte Nutzer-Präferenzen aus dem KI-Berater (Gruppe hat Vorrang, sonst Suche)."""
+    if not search:
+        return ""
+    grp = (search.get("group_name") or "").strip().lower()
+    if grp:
+        mem = db.get_advisor_memory(f"g:{grp}")
+        if mem.get("preferences"):
+            return mem["preferences"]
+    if search.get("id"):
+        mem = db.get_advisor_memory(f"s:{search['id']}")
+        return mem.get("preferences") or ""
+    return ""
+
 
 def _gemini_headers(api_key: str) -> dict:
     # Schlüssel im Header statt in der URL – URLs landen in Logs und Fehlermeldungen
@@ -36,16 +56,16 @@ FACTS_INSTRUCTION = """Antworte AUSSCHLIESSLICH mit gültigem JSON: ein Array mi
 - shipping: "ja" (Versand angeboten), "nein" (nur Abholung) oder "unbekannt"
 - shipping_cost: (number oder null) Versandkosten, nur wenn im Inserat genannt, in der Währung des Inserats
 - year: (integer oder null) Modelljahr bzw. Kaufjahr, nur wenn im Inserat genannt
-- set_items: (string oder null) nur wenn das Inserat mehr als das gesuchte Produkt enthält (Set, Paket, Bundle):
-  kurz, was alles dabei ist, z.B. "2 Kites EVO SLS 9 & 11 m, Trust Bar"; sonst null
-- single_price: (number oder null) bei Sets der Preis des gesuchten Produkts allein, in der Währung des Inserats.
-  Steht er im Text, diesen nehmen. Sonst schätzen: Setpreis nach den typischen Gebrauchtpreisen der Teile
-  aufteilen (dein Wissen über das Produkt und die übrigen Teile). Kein Set → null
+- set_items: (string oder null) wenn das Inserat neben dem gesuchten Produkt noch weitere wertige Teile enthält
+  (Bundle/Set, z.B. "inkl. Babyschale & Fusssack" oder "2 Kites 9 & 11 m + Trust Bar"); sonst null
+- single_price: (number oder null) NUR setzen, wenn der Verkäufer im Text ausdrücklich einen Einzelpreis für das
+  gesuchte Produkt allein nennt (oder bei mehreren gleichartigen Hauptprodukten). Bei Komplett-Bundles ohne genannten
+  Einzelpreis bleibt single_price null (damit der reale Paketpreis sichtbar bleibt).
 - size: Versandgrösse des Inserats, verpackt (bei Sets alles zusammen): "S" (Päckchen bis 35×25×10 cm),
   "M" (bis 60×30×15 cm), "L" (bis 120×60×60 cm und 31 kg), "XL" (sperrig, bis 200 cm lang),
   "fracht" (Möbel o.ä., zu gross oder schwer für ein Paket)
 - weight_kg: (number) geschätztes Versandgewicht in kg
-- single_price_estimated: (boolean) true, wenn single_price geschätzt und nicht im Text genannt ist
+- single_price_estimated: (boolean) true, wenn single_price geschätzt und nicht direkt im Text genannt ist
 - req: nur wenn KI-Filterung (freie Nutzervorgaben) gesetzt ist: "ja" (alle harten Vorgaben klar erfüllt),
   "nein" (mindestens eine harte Vorgabe/Ausschluss klar verletzt) oder "unklar" (wichtige Angabe fehlt im Inserat); sonst null
 - req_note: (string oder null) ganz kurze, präzise Zusammenfassung zu den Vorgaben der KI-Filterung (max. 120 Zeichen),
@@ -58,20 +78,19 @@ Bewerte NICHT, ob der Preis gut ist – das rechnet das Programm selbst."""
 def _facts_prompt(search: dict, items: list[dict]) -> str:
     aka = f" (auch genannt: {', '.join(search['alt_queries'])})" if search.get("alt_queries") else ""
     prompt = f"""Ich suche: '{search["query"]}'{aka}. Lies die Inserate und liefere Fakten pro Inserat.
-Fehltreffer (mehrdeutige Begriffe, blosses Zubehör, Ersatzteile, anderes Modell/Grösse) → relevant = false.
+Fehltreffer (mehrdeutige Begriffe, blosses Zubehör/Ersatzteile OHNE das gesuchte Hauptprodukt, anderes Modell/Grösse) → relevant = false.
+Produkt-Bundles/Sets MIT dem gesuchten Hauptprodukt (z.B. Kinderwagen-Bundle mit Babyschale, Fusssack oder anderem wertigen Zubehör, Kamera + Objektiv, Kite + Bar) sind IMMER relevant = true – niemals ausfiltern, sondern in set_items kurz benennen.
 Zahlen im Suchtext sind verbindlich (Bildschirmgrösse, Modellnummer, Generation, Grösse): nennt das Inserat dafür
 einen anderen Wert – z.B. 14 Zoll bei gesuchten 16, «Pro 3» bei gesuchtem «Pro 4», 12 m bei gesuchten 9 m –
 → relevant = false. Technische Angaben wie «16 GB» sind keine Modellgrösse.
 """
-    if not search.get("allow_sets", True):
-        prompt += """Ich suche NUR das Einzelprodukt. Reine Sets → relevant = false, ausser im Text steht, dass das gesuchte
-Produkt auch einzeln verkauft wird: dann relevant = true und single_price setzen.
-"""
-    else:
-        prompt += """Sets mit dem gesuchten Produkt sind relevant; set_items und single_price (genannt oder geschätzt) setzen.
-"""
-    if (search.get("requirements") or "").strip():
-        prompt += f"""KI-Filterung (freie Vorgaben des Nutzers): «{search["requirements"].strip()}»
+    eff_req = db.effective_requirements(search)
+    prefs = _advisor_prefs(search)
+    combined_req = eff_req
+    if prefs:
+        combined_req = (f"{eff_req}\nGelernte Präferenzen des Nutzers: {prefs}" if eff_req else f"Gelernte Präferenzen des Nutzers: {prefs}")
+    if combined_req:
+        prompt += f"""KI-Filterung (freie Vorgaben des Nutzers): «{combined_req}»
 Der Text kann ganz frei und unstrukturiert formuliert sein (mehrere Kriterien, harte Muss-Bedingungen, Ausschlüsse/Dealbreaker, aber auch weiche Wünsche wie «gerne», «lieber», «ideal»).
 Zerlege die Vorgaben gedanklich in einzelne Punkte und prüfe JEDES Inserat einzeln sehr sorgfältig und clever anhand von Titel, Beschreibung, Preis/Set-Inhalt und Verkäufer-Chat:
 - Rechne Einheiten, Formate, Synonyme und implizite Hinweise mit ein (z.B. 1,4 m = 140 cm; «140x80» bei Tischen = Länge × Breite; Modelljahre/Generationen, Widersprüche zwischen Titel und Beschreibung).
@@ -82,6 +101,13 @@ Zerlege die Vorgaben gedanklich in einzelne Punkte und prüfe JEDES Inserat einz
 WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig von der KI-Filterung, die wertet das Programm über req selbst aus.
 """
     if search.get("id"):
+        favs = db.favorites_for_search(search["id"], limit=10)
+        if favs:
+            prompt += "\nBeispiele für Inserate, die dem Nutzer besonders gefallen (♥ Favoriten – stilistisch/qualitativ ähnlich Gutes hoch einordnen):\n"
+            for item in favs:
+                p = f"{item['price']:g} {item.get('currency') or 'CHF'}" if item.get("price") is not None else "Preis offen"
+                extra = f", {item['img_note']}" if item.get("img_note") else ""
+                prompt += f"- {item['title']} ({p}, {item.get('platform') or ''}{extra})\n"
         fb = db.manual_feedback_for_search(search["id"], limit=15)
         if fb:
             prompt += "\nBeispiele für Inserate, die der Nutzer bei dieser Suche manuell ausgeblendet hat (ähnliche künftig als relevant = false einstufen):\n"
@@ -92,7 +118,7 @@ WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig 
 
 
 def _gemini_json(prompt: str, system_instruction: str, api_key: str,
-                 models: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.7-flash"),
+                 models: tuple[str, ...] = MODELS_FAST,
                  images: list[tuple[str, bytes]] | None = None, timeout: float = 60):
     parts = [{"text": prompt}] + [{"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}
                                   for mime, data in images or []]
@@ -165,9 +191,8 @@ def _store_facts(search: dict, r: dict) -> bool:
         ship_cost = float(r["shipping_cost"]) if r.get("shipping_cost") is not None else None
     except (TypeError, ValueError):
         ship_cost = None
-    req = r.get("req") if r.get("req") in ("ja", "nein", "unklar") else None
-    if not (search.get("requirements") or "").strip():
-        req = None
+    has_req = bool(db.effective_requirements(search) or _advisor_prefs(search))
+    req = r.get("req") if has_req and r.get("req") in ("ja", "nein", "unklar") else None
     note = str(r["req_note"])[:120] if req and r.get("req_note") else None
     if req == "nein" and relevant:
         relevant, reason = False, f"{db.REQ_FAILED} ({note or 'laut Inserat'})"
@@ -264,8 +289,9 @@ def evaluate_listings(search_id: int) -> int:
         "description": (h.get("description_full") or "")[:1800],
         "seller_chat": (h.get("seller_chat") or "")[:1000],
     } for h in to_evaluate]
+    models = MODELS_SMART if (db.effective_requirements(search) or _advisor_prefs(search)) else MODELS_FAST
     try:
-        results = _gemini_json(_facts_prompt(search, items), FACTS_INSTRUCTION, api_key)
+        results = _gemini_json(_facts_prompt(search, items), FACTS_INSTRUCTION, api_key, models=models)
     except Exception as exc:
         log.error("KI-Auswertung fehlgeschlagen: %s", exc)
         return done
@@ -292,18 +318,17 @@ def price_text(h: dict) -> str:
 
 # ---------- Bildanalyse (pro Suche, nur auf Auftrag) ----------
 
-IMAGE_INSTRUCTION = """Du siehst die Fotos eines Inserats und einen Prüfauftrag. Antworte AUSSCHLIESSLICH mit einem
+IMAGE_INSTRUCTION = """Du siehst die Fotos eines Inserats plus Titel, Beschreibung und bisherige Text-Auswertung. Antworte AUSSCHLIESSLICH mit einem
 gültigen JSON-Objekt mit den Feldern:
-- finding: (string) Antwort auf den Prüfauftrag anhand der Fotos, höchstens 12 Wörter, mit dem sichtbaren Merkmal,
-  z.B. "Jahrgang 2022 (Logo-Design am Chickenloop)". Zeigen die Fotos es nicht: "auf den Fotos nicht erkennbar"
-- relevant: (boolean) false NUR, wenn die Fotos klar ein anderes Produkt zeigen; sonst true
-- year: (integer oder null) Modelljahr, nur wenn auf den Fotos bestimmbar
+- finding: (string) kurzes, präzises optisches Fazit (max. 14 Wörter): sichtbarer Zustand/Mängel, Stil/Material, Modell/Jahrgang oder Zubehör-Umfang
+- relevant: (boolean) false NUR, wenn die Fotos klar ein anderes Produkt oder nur Zubehör ohne Hauptprodukt zeigen; sonst true
+- year: (integer oder null) Modelljahr, nur wenn auf den Fotos oder im Text bestimmbar
 - condition: einer von "neu", "neuwertig", "sehr gut", "gut", "gebraucht", "defekt" – nur wenn die Fotos den Zustand
   klar zeigen, sonst null
-- req: nur wenn Anforderungen genannt sind: "ja" / "nein" (nach Fotos und Text klar erfüllt bzw. nicht erfüllt)
+- req: nur wenn KI-Filterung (Nutzervorgaben) gesetzt ist: "ja" / "nein" (nach Fotos und Text klar erfüllt bzw. nicht erfüllt)
   oder "unklar"; sonst null
-- req_note: (string oder null) ganz kurz die Angabe zu den Anforderungen
-- reason: (string) ein Satz Fazit zum Inserat inkl. Fotobefund
+- req_note: (string oder null) ganz kurz die Angabe zu den Vorgaben (max. 120 Zeichen)
+- reason: (string) ein kluges 1-Satz-Fazit zum Inserat inkl. Fotobefund
 Erfinde nichts: was die Fotos nicht zeigen, bleibt null bzw. «nicht erkennbar»."""
 
 IMAGE_BATCH = 8          # Inserate pro Durchgang, danach kurze Pause
@@ -311,17 +336,30 @@ MAX_IMAGE_BYTES = 4_000_000
 _DETAIL_IMAGE_PLATFORMS = ("tutti", "anibis", "kleinanzeigen", "willhaben", "blocket")
 
 
+def _visual_key(search: dict) -> str:
+    eff = db.effective_requirements(search)
+    prefs = _advisor_prefs(search)
+    custom = (search.get("image_prompt") or "").strip()
+    raw = f"{eff}|{prefs}|{custom}"
+    return "v2:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
 def _image_prompt(search: dict, h: dict) -> str:
-    prompt = f"""Ich suche: '{search["query"]}'.
-Prüfauftrag für die Fotos: «{search["image_prompt"].strip()}»
-"""
-    if (search.get("requirements") or "").strip():
-        prompt += f"KI-Filterung (Nutzervorgaben): «{search['requirements'].strip()}»\n"
+    eff_req = db.effective_requirements(search)
+    prefs = _advisor_prefs(search)
+    custom = (search.get("image_prompt") or "").strip()
+    prompt = f"Ich suche: '{search['query']}'. Prüfe Text und Fotos gemeinsam.\n"
+    if custom:
+        prompt += f"Zusätzlicher Foto-Fokus: «{custom}»\n"
+    if eff_req:
+        prompt += f"KI-Filterung (Nutzervorgaben): «{eff_req}»\n"
+    if prefs:
+        prompt += f"Gelernte Präferenzen des Nutzers: «{prefs}»\n"
     facts = {k: h.get(k) for k in ("ai_reason", "ai_condition", "ai_year", "ai_req", "ai_req_note") if h.get(k)}
     return prompt + "Inserat:\n" + json.dumps({
         "title": h["title"],
         "price": f"{h['price']:g} {h.get('currency') or ''}".strip() if h.get("price") else "Preis offen",
-        "description": (h.get("description_full") or "")[:800],
+        "description": (h.get("description_full") or "")[:1200],
         "bisherige_bewertung_aus_dem_text": facts,
     }, ensure_ascii=False)
 
@@ -354,11 +392,26 @@ def _fetch_images(h: dict, adapters) -> list[tuple[str, bytes]]:
     return images
 
 
+def _fetch_preview_image(h: dict) -> list[tuple[str, bytes]]:
+    """Schnelles Vorschaubild für die automatische kombinierte Text+Foto-Prüfung."""
+    if not h.get("image"):
+        return []
+    try:
+        r = httpx.get(image_url(h["image"], large=True), timeout=15, follow_redirects=True,
+                      headers={"User-Agent": "Mozilla/5.0"}, proxy=proxy())
+        mime = r.headers.get("content-type", "").split(";")[0]
+        if r.status_code == 200 and mime.startswith("image/") and len(r.content) <= MAX_IMAGE_BYTES:
+            return [(mime, r.content)]
+    except Exception as exc:
+        log.info("Vorschaubild %s nicht geladen: %s", h.get("url"), exc)
+    return []
+
+
 def _store_image_result(search: dict, h: dict, r: dict, prompt: str) -> None:
     """Bildbefund über die Text-Bewertung legen: Jahrgang, Zustand und Anforderung können sich ändern,
     ein klar anderes Produkt fliegt raus, eine nur am Text gescheiterte Anforderung kann jetzt erfüllt sein."""
     finding = str(r.get("finding") or "")[:120] or None
-    has_req = bool((search.get("requirements") or "").strip())
+    has_req = bool(db.effective_requirements(search) or _advisor_prefs(search))
     req = r.get("req") if has_req and r.get("req") in ("ja", "nein") else h.get("ai_req")
     req_note = (str(r["req_note"])[:120] if has_req and r.get("req") in ("ja", "nein") and r.get("req_note")
                 else h.get("ai_req_note"))
@@ -379,39 +432,54 @@ def _store_image_result(search: dict, h: dict, r: dict, prompt: str) -> None:
     db.set_hit_image_result(search["id"], h["key"], prompt, finding, relevant, reason, condition, year, req, req_note)
 
 
-def analyze_images(search_id: int) -> int:
-    """Wertet die Fotos von bis zu IMAGE_BATCH offenen Treffern aus. Gibt die Zahl erledigter zurück (0 = fertig)."""
-    api_key = get_config().get("ai", {}).get("gemini_api_key")
-    search = db.get_search(search_id)
-    prompt = (search or {}).get("image_prompt", "").strip()
-    if not api_key or not prompt:
-        return 0
-    todo = db.hits_for_image_check(search_id, prompt, limit=IMAGE_BATCH)
-    adapters = all_adapters(get_config())
+def _run_image_batch(search: dict, todo: list[dict], vkey: str, api_key: str, detail: bool) -> int:
+    adapters = all_adapters(get_config()) if detail else []
     done = 0
     for h in todo:
-        images = _fetch_images(h, adapters)
+        images = _fetch_images(h, adapters) if detail else _fetch_preview_image(h)
         if not images:  # nichts zu sehen: als geprüft markieren, sonst käme der Treffer immer wieder
-            db.set_hit_image_result(search_id, h["key"], prompt, "keine Fotos ladbar", h.get("ai_relevant") == 1,
+            db.set_hit_image_result(search["id"], h["key"], vkey, "keine Fotos ladbar", h.get("ai_relevant") == 1,
                                     h.get("ai_reason"), h.get("ai_condition"), h.get("ai_year"), h.get("ai_req"),
                                     h.get("ai_req_note"))
             done += 1
             continue
         try:
             r = _gemini_json(_image_prompt(search, h), IMAGE_INSTRUCTION, api_key,
-                             images=images, timeout=120)  # Fotos: Lite ist schnell genug, Flash als Rückfall
+                             models=MODELS_SMART, images=images, timeout=120)
         except Exception as exc:
             log.error("Bildanalyse fehlgeschlagen: %s", exc)
             break  # Gemini nicht erreichbar: beim nächsten Durchgang weiter
         if isinstance(r, list):
             r = r[0] if r and isinstance(r[0], dict) else {}
         if isinstance(r, dict):
-            _store_image_result(search, h, r, prompt)
+            _store_image_result(search, h, r, vkey)
             done += 1
-        time.sleep(random.uniform(1, 2))
+        time.sleep(random.uniform(0.8, 1.5))
     if done:
-        scoring.rescore_search(search_id)
+        scoring.rescore_search(search["id"])
     return done
+
+
+def analyze_images(search_id: int) -> int:
+    """Wertet die Fotos von bis zu IMAGE_BATCH offenen Treffern aus (expliziter Foto-Auftrag)."""
+    api_key = get_config().get("ai", {}).get("gemini_api_key")
+    search = db.get_search(search_id)
+    prompt = (search or {}).get("image_prompt", "").strip()
+    if not api_key or not prompt:
+        return 0
+    todo = db.hits_for_image_check(search_id, prompt, limit=IMAGE_BATCH)
+    return _run_image_batch(search, todo, prompt, api_key, detail=True)
+
+
+def analyze_visual_auto(search_id: int, limit: int = 6) -> int:
+    """Automatische kombinierte Text+Foto-Prüfung der neusten/besten Treffer (auch ohne separaten Foto-Auftrag)."""
+    api_key = get_config().get("ai", {}).get("gemini_api_key")
+    search = db.get_search(search_id)
+    if not api_key or not search:
+        return 0
+    vkey = _visual_key(search)
+    todo = db.hits_for_image_check(search_id, vkey, limit=limit)
+    return _run_image_batch(search, todo, vkey, api_key, detail=False)
 
 
 import threading
@@ -435,16 +503,22 @@ def start_background_evaluation(search_id: int):
                 if processed == 0:
                     search = db.get_search(search_id) or {}
                     if search.get("image_auto") and search.get("image_prompt"):
-                        # Bildanalyse ist für diese Suche aktiv: neue (und neu bewertete) Angebote gleich mit prüfen
                         while analyze_images(search_id):
                             time.sleep(3)
+                    else:
+                        for _ in range(2):
+                            if not analyze_visual_auto(search_id, limit=6):
+                                break
+                            time.sleep(2)
                     with _eval_lock:
                         if len(_active_evaluations) <= 1:
                             AI_RUNNING = False
                     log.info("Hintergrund-Auswertung für Suche %s beendet", search_id)
                     notify_top_hits(search_id)
-                    from . import archive
+                    from . import advisor, archive
                     archive.snapshot(search_id)  # Langzeit-Archiv: Stand nach fertiger Bewertung
+                    if search.get("active", 1):
+                        advisor.maybe_run_daily_briefing_async(advisor.scope_key_for_search(search))
                     break
                 time.sleep(7) # 5-10 seconds pause
         finally:
@@ -497,7 +571,7 @@ def _call_gemini_text(prompt: str, system_instruction: str = "") -> str:
     }
     if system_instruction:
         payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-    for model in ("gemini-3.5-flash-lite", "gemini-3.7-flash"):
+    for model in MODELS_SMART:
         url = f"{GEMINI_URL}/{model}:generateContent"
         try:
             for _ in range(2):

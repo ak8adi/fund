@@ -142,22 +142,30 @@
   // ---------- Gruppe anlegen / bearbeiten ----------
   const dlg = document.getElementById('grp-dlg');
   if (!dlg) return;
-  const form = dlg.querySelector('form'), nameIn = dlg.querySelector('#grp-name'), msg = dlg.querySelector('#grp-msg');
+  const form = dlg.querySelector('form'), nameIn = dlg.querySelector('#grp-name'), reqIn = dlg.querySelector('#grp-req'), msg = dlg.querySelector('#grp-msg');
   const boxes = [...dlg.querySelectorAll('.grp-list input')];
+  let reqMap = {};
+  try { reqMap = JSON.parse(dlg.dataset.groupReqs || '{}'); } catch (e) {}
   let old = '';
 
   function openGroup(name) {
     old = name || '';
     dlg.querySelector('#grp-title').textContent = old ? 'Gruppe bearbeiten' : 'Neue Gruppe';
     nameIn.value = old;
+    if (reqIn) reqIn.value = old ? (reqMap[old.toLowerCase()] || '') : '';
     boxes.forEach(b => { b.checked = !!old && b.dataset.group.toLowerCase() === old.toLowerCase(); });
     dlg.querySelector('#grp-del').hidden = !old;
     msg.hidden = true;
     dlg.showModal();
     if (!old) setTimeout(() => nameIn.focus(), 50);
   }
-  async function send(name, ids) {
-    try { await post('/groups', {old, name, ids}); location.reload(); }
+  async function send(name, ids, reqs) {
+    try {
+      const payload = {old, name, ids};
+      if (reqs !== undefined) payload.requirements = reqs;
+      await post('/groups', payload);
+      location.reload();
+    }
     catch (e) { msg.textContent = 'Mac nicht erreichbar – nochmals versuchen.'; msg.hidden = false; }
   }
   form.addEventListener('submit', e => {
@@ -165,7 +173,7 @@
     const name = nameIn.value.trim(), ids = boxes.filter(b => b.checked).map(b => +b.value);
     if (!name) { msg.textContent = 'Bitte einen Namen eingeben.'; msg.hidden = false; nameIn.focus(); return; }
     if (!ids.length) { msg.textContent = 'Mindestens eine Suche auswählen.'; msg.hidden = false; return; }
-    send(name, ids);
+    send(name, ids, reqIn ? reqIn.value.trim() : undefined);
   });
   dlg.querySelector('#grp-del').addEventListener('click', () => send('', []));
   dlg.querySelector('#grp-cancel').addEventListener('click', () => dlg.close());

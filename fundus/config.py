@@ -74,9 +74,9 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _apply_env(cfg: dict) -> dict:
+def _apply_env(cfg: dict, env: dict[str, str] | None = None) -> dict:
     """FUNDUS_NTFY_TOPIC=xyz setzt cfg['ntfy']['topic']; Listen kommagetrennt."""
-    for name, raw in os.environ.items():
+    for name, raw in (env if env is not None else os.environ).items():
         if not name.startswith("FUNDUS_") or name == "FUNDUS_CONFIG":
             continue
         parts = name[len("FUNDUS_"):].lower().split("_", 1)
@@ -94,15 +94,24 @@ def _apply_env(cfg: dict) -> dict:
     return cfg
 
 
-@lru_cache(maxsize=1)
-def get_config() -> dict[str, Any]:
-    path = Path(os.environ.get("FUNDUS_CONFIG", "config.yaml"))
+@lru_cache(maxsize=8)
+def _load_config(env_key: tuple[tuple[str, str], ...]) -> dict[str, Any]:
+    env = dict(env_key)
+    path = Path(env.get("FUNDUS_CONFIG", "config.yaml"))
     user: dict = {}
     if path.exists():
         user = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    cfg = _apply_env(_merge(DEFAULTS, user))
+    cfg = _apply_env(_merge(DEFAULTS, user), env)
     Path(cfg["data_dir"]).mkdir(parents=True, exist_ok=True)
     return cfg
+
+
+def get_config() -> dict[str, Any]:
+    env_key = tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("FUNDUS_")))
+    return _load_config(env_key)
+
+
+get_config.cache_clear = _load_config.cache_clear
 
 
 def save_settings(section: str, values: dict[str, Any]) -> None:

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, ai, area, db, icons, newprice, runner, scoring
+from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, advisor, ai, area, db, icons, newprice, runner, scoring
 from ..adapters import all_adapters, adapter_for_source
 from ..adapters.base import BlockedError, GoneError, fetch_html
 from ..adapters.extract import extract_description_from_page, shipping_from_page
@@ -317,23 +317,30 @@ def index(request: Request):
     searches = db.list_searches()  # eigene Reihenfolge (per Ziehen in der Übersicht)
     rows = [(s, views.build(s["id"])) for s in searches]
     blocks = views.grouped(rows)
+    gs_map = db.all_group_settings()
     for b in blocks:
         if b["name"]:
             key = f"g:{b['name'].lower()}"
             b["key"] = key
             b["icon_svg"] = icons.get_icon(key, b["name"], [s["query"] for s, _ in b["rows"]])
+            b["requirements"] = (gs_map.get(b["name"].lower(), {}).get("requirements") or "")
         else:
             s0 = b["rows"][0][0]
             key = f"s:{s0['id']}"
             b["key"] = key
             b["icon_svg"] = icons.get_icon(key, s0["query"], [s0["query"]])
+            b["requirements"] = (s0.get("requirements") or "")
         b["unseen"] = sum((s.get("unseen") or 0) for s, _ in b["rows"])
+        b["advisor_scope"] = key
+        b["advisor_memory"] = db.get_advisor_memory(key)
+        b["advisor_messages"] = db.list_advisor_messages(key, limit=15)
     total_open = sum(v["counts"]["open"] for _, v in rows)
     total_unseen = sum(s.get("unseen") or 0 for s, _ in rows)
     return templates.TemplateResponse(request, "index.html", _ctx(
         request,
         rows=rows, blocks=blocks, folded=db.folded(),
         total_open=total_open, total_unseen=total_unseen,
+        group_reqs={k: v.get("requirements", "") for k, v in gs_map.items()},
         runs=db.last_runs(1),
         health=_health(runner.available_sources(get_config())),
     ))
@@ -545,7 +552,7 @@ def create_search(
     sid = db.save_search({
         "query": query, "exclude": exclude, "min_price": _num(min_price),
         "max_price": _num(max_price), "platforms": platforms or None,
-        "allow_sets": allow_sets == "on", "require_shipping": bool(require_shipping),
+        "allow_sets": True, "require_shipping": bool(require_shipping),
         "requirements": requirements, "group_name": group_name, **_area_fields(near, near_km, near_place, route_to, route_km),
     })
     if _num(new_price):
@@ -613,9 +620,16 @@ def show_search(request: Request, sid: int):
     total_hits, _ = db.hit_counts(sid)
     n_match = v["counts"]["open"]
     manual_fb_count = len(db.manual_feedback_for_search(sid, limit=100))
+    scope = advisor.scope_key_for_search(search)
+    gs = db.get_group_settings(search.get("group_name"))
     resp = templates.TemplateResponse(request, "search.html", _ctx(
         request, search=search, views=v, views_json=views.slim_for_search(v),
         total_hits=total_hits, n_match=n_match, manual_fb_count=manual_fb_count,
+        effective_req=db.effective_requirements(search),
+        group_req=(gs.get("requirements") if gs else ""),
+        advisor_scope=scope,
+        advisor_memory=db.get_advisor_memory(scope),
+        advisor_messages=db.list_advisor_messages(scope, limit=20),
         watching=watching, img_progress={"done": img_done, "total": img_total},
     ))
     db.mark_seen(sid)  # nach dem Rendern: «neu»-Markierung ist jetzt angeschaut
@@ -689,7 +703,7 @@ def update_search(
     db.save_search({
         "query": query, "exclude": exclude, "min_price": _num(min_price),
         "max_price": _num(max_price), "platforms": platforms or None,
-        "allow_sets": allow_sets == "on", "require_shipping": bool(require_shipping),
+        "allow_sets": True, "require_shipping": bool(require_shipping),
         "requirements": requirements, "group_name": group_name, **_area_fields(near, near_km, near_place, route_to, route_km),
     }, sid)
 
@@ -721,8 +735,8 @@ def update_search(
                     changed += 1
             if not changed:
                 scoring.rescore_search(sid)   # Alternative entfernt: was nur dazu passte, fällt heraus
-        if old_search and (old_search.get("requirements") or "") != search["requirements"]:
-            db.reset_search_ai(sid)  # neue Anforderungen: passende Treffer neu von der KI prüfen lassen
+        if old_search and db.effective_requirements(old_search) != db.effective_requirements(search):
+            db.reset_search_ai(sid)  # neue Vorgaben (Suche/Gruppe): passende Treffer neu prüfen lassen
             changed = True
         if old_search and platforms and (not old_search["platforms"] or set(platforms) - set(old_search["platforms"])):
             runner.run_in_background("neue Plattformen", [sid])  # bewertet danach auch mit der KI
@@ -857,7 +871,7 @@ async def fold_row(request: Request):
 @app.post("/groups")
 async def save_group(request: Request):
     """Gruppe anlegen oder bearbeiten: {"old": bisheriger Name oder "", "name": neuer Name ("" = auflösen),
-    "ids": Suchen, die dazugehören}. Bisherige Mitglieder, die nicht mehr ausgewählt sind, verlassen die Gruppe."""
+    "ids": Suchen, die dazugehören, "requirements": optional gemeinsame KI-Filterung}."""
     from fastapi.responses import JSONResponse
     data = await request.json()
     old = str(data.get("old") or "").strip().lower()
@@ -870,10 +884,79 @@ async def save_group(request: Request):
         elif old and (s.get("group_name") or "").strip().lower() == old:
             changes[s["id"]] = ""
     db.set_search_groups(changes)
+    if old and old != name.lower():
+        db.rename_group_settings(old, name)
+    if name and "requirements" in data:
+        old_gs = db.get_group_settings(name)
+        old_req = (old_gs.get("requirements") or "") if old_gs else ""
+        new_req = str(data.get("requirements") or "").strip()
+        db.save_group_settings(name, new_req)
+        if old_req != new_req:
+            for sid in ids:
+                db.reset_search_ai(sid)
+                ai.start_background_evaluation(sid)
     if old and old in db.folded()["g"] and old != name.lower():   # umbenannt: eingeklappt bleibt eingeklappt
         db.set_folded("g", old, False)
         if name:
             db.set_folded("g", name, True)
+    return JSONResponse({"ok": True})
+
+
+@app.post("/search/{sid}/favorite")
+async def toggle_favorite(request: Request, sid: int):
+    key = ""
+    if "application/json" in (request.headers.get("content-type") or ""):
+        body = await request.json()
+        key = str((body or {}).get("key") or "")
+    else:
+        form = await request.form()
+        key = str(form.get("key") or "")
+    if not key:
+        return JSONResponse({"ok": False}, status_code=400)
+    fav = db.toggle_favorite(sid, key)
+    return JSONResponse({"ok": True, "favorite": fav})
+
+
+@app.get("/api/search/{sid}/discover")
+def api_search_discover(sid: int):
+    from .. import views
+    if not db.get_search(sid):
+        return JSONResponse({"offers": []}, status_code=404)
+    return JSONResponse({"offers": views.discover_offers(views.build(sid))})
+
+
+@app.get("/api/advisor/{scope_key}")
+def api_advisor_get(scope_key: str):
+    return JSONResponse({"memory": db.get_advisor_memory(scope_key), "messages": db.list_advisor_messages(scope_key)})
+
+
+@app.post("/api/advisor/{scope_key}/briefing")
+def api_advisor_briefing(scope_key: str):
+    try:
+        res = advisor.run_briefing(scope_key, force=True)
+        return JSONResponse({"ok": True, **res})
+    except Exception as exc:
+        log.warning("Berater-Analyse fehlgeschlagen: %s", exc)
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/advisor/{scope_key}/chat")
+async def api_advisor_chat(request: Request, scope_key: str):
+    data = await request.json()
+    msg = str((data or {}).get("message") or "").strip()
+    if not msg:
+        return JSONResponse({"ok": False, "error": "Nachricht fehlt"}, status_code=400)
+    try:
+        res = advisor.chat(scope_key, msg)
+        return JSONResponse({"ok": True, **res})
+    except Exception as exc:
+        log.warning("Berater-Chat fehlgeschlagen: %s", exc)
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/advisor/{scope_key}/reset")
+def api_advisor_reset(scope_key: str):
+    db.clear_advisor(scope_key)
     return JSONResponse({"ok": True})
 
 

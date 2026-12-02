@@ -1,0 +1,59 @@
+{# Wiederverwendbarer KI-Berater (Gruppe oder Einzelsuche): Tages-Briefing, Check-Fragen & lernender Chat #}
+{% if cfg and cfg.ai and cfg.ai.gemini_api_key and advisor_scope %}
+<section class="card ai-card ai-advisor-card" data-advisor-scope="{{ advisor_scope }}">
+  <div class="advisor-head">
+    <span class="ai-filter-title">
+      <svg class="ai-sparkle" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/>
+      </svg>
+      KI-Berater
+      <span class="ai-badge">Pro</span>
+    </span>
+    <div class="advisor-head-actions">
+      <button type="button" class="btn small ghost advisor-analyze">↻ Analysieren</button>
+    </div>
+  </div>
+
+  <div class="advisor-body">
+    <div class="advisor-msgs">
+      {% if advisor_messages %}
+        {% for m in advisor_messages[-8:] %}
+          <div class="advisor-msg {{ m.role }}">{{ m.content }}</div>
+        {% endfor %}
+      {% else %}
+        <p class="muted small advisor-empty">Noch keine Analyse. Tippe auf «Analysieren» oder stell direkt eine Frage zu Angeboten, Jahrgängen oder Alternativen.</p>
+      {% endif %}
+    </div>
+
+    {% set qs = advisor_memory.last_questions if advisor_memory and advisor_memory.last_questions else [] %}
+    <div class="advisor-questions"{{ ' hidden' if not qs }}>
+      {% for q in qs %}
+        <div class="advisor-q">
+          <div class="advisor-q-text">{{ q.q }}</div>
+          {% if q.options %}
+          <div class="advisor-q-opts">
+            {% for opt in q.options %}
+              <button type="button" class="city-chip advisor-opt" data-q="{{ q.q }}" data-a="{{ opt }}">{{ opt }}</button>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
+    <details class="advisor-mem-details"{{ ' hidden' if not (advisor_memory and (advisor_memory.preferences or advisor_memory.summary)) }}>
+      <summary class="small muted">Gelerntes Profil ▾</summary>
+      <div class="advisor-mem-body">
+        <div class="small" data-mem-prefs>{{ advisor_memory.preferences if advisor_memory else '' }}</div>
+        <div class="muted small" data-mem-sum>{{ advisor_memory.summary if advisor_memory else '' }}</div>
+        <button type="button" class="link small advisor-reset">Gedächtnis zurücksetzen</button>
+      </div>
+    </details>
+
+    <form class="advisor-form">
+      <input type="text" class="advisor-input input-clean" placeholder="Frage stellen oder Vorgabe verfeinern …" autocomplete="off" enterkeyhint="send">
+      <button type="submit" class="btn small">Senden</button>
+    </form>
+  </div>
+</section>
+{% endif %}

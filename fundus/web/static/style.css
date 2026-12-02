@@ -68,6 +68,7 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -1243,3 +1244,53 @@ form.stack label.toggle-sw.mini { width: 38px; height: 22px; }
     linear-gradient(135deg, rgba(124, 92, 255, .32), rgba(45, 168, 255, .26), rgba(168, 85, 247, .28)) border-box;
 }
 .card.ai-card > summary .ai-sparkle { flex: none; }
+
+/* KI-Berater (Gruppe & Suche) */
+.ai-advisor-card { display: grid; gap: 10px; }
+.advisor-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.advisor-head-actions { display: flex; gap: 6px; align-items: center; }
+.advisor-body { display: grid; gap: 10px; }
+.advisor-msgs {
+  display: grid;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.advisor-empty { margin: 0; }
+.advisor-msg {
+  padding: 9px 12px;
+  border-radius: 14px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.advisor-msg.assistant {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.advisor-msg.user {
+  justify-self: end;
+  max-width: 86%;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.advisor-questions { display: grid; gap: 8px; }
+.advisor-questions[hidden] { display: none; }
+.advisor-q {
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: color-mix(in srgb, #7c5cff 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, #7c5cff 20%, var(--line));
+  display: grid;
+  gap: 7px;
+}
+.advisor-q-text { font-size: 13px; font-weight: 600; color: var(--ink); }
+.advisor-q-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.advisor-mem-details { font-size: 12.5px; }
+.advisor-mem-body { display: grid; gap: 6px; padding-top: 6px; }
+.advisor-form { display: flex; gap: 7px; align-items: center; }
+.advisor-input { flex: 1; min-width: 0; }
+.fav-toggle { text-decoration: none !important; color: var(--muted); font-weight: 600; }
+.fav-toggle.on { color: var(--warn); }

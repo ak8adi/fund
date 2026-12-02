@@ -1,27 +1,46 @@
-{# Suchseite: beste Angebote, darunter ausklappbar der Vergleich der Finalisten und die Liste aller Angebote.
-   Diagramme (Marktlage, Lieferwege, Preis-Wert-Karte, Preisleiter) stehen auf der Analytics-Seite.
-   Erwartet: search, views (views.build), watching, list_html (Liste wird beim Aufklappen nachgeladen). #}
+{# Suchseite: Standard-Ansicht «Beste Deals» + Umschalter auf visuelle Galerie «Entdecken».
+   Erwartet: search, views (views.build), watching, list_html. #}
 <div class="vw">
-  <div class="short-head sl" id="beste-gebote">
-    <h2>Beste Angebote</h2>
-    <span class="funnel" id="vw-funnel"></span>
+  <div class="view-switch sl" role="tablist" aria-label="Ansicht">
+    <button type="button" class="on" data-mode="deals" role="tab" aria-selected="true">Beste Deals</button>
+    <button type="button" data-mode="discover" role="tab" aria-selected="false">Entdecken</button>
   </div>
-  {% if watching %}<p class="muted small sl" id="vw-watch" style="margin-top:-4px">Prüft Verfügbarkeit …</p>{% endif %}
-  {% if ai_running %}<p class="muted small sl" style="margin-top:-4px">KI bewertet noch …</p>{% endif %}
-  <div class="short sl" id="vw-cards"></div>
-  <div class="rows sl" id="vw-rows"></div>
-  <div class="rows sl" id="vw-auctions"></div>
-  <p class="muted small ko-line sl" id="vw-ko"></p>
 
-  <details class="view" data-view="matrix">
-    <summary>Vergleich der Finalisten</summary>
-    <div class="inner"><div class="scroll"><table id="vw-matrix"></table></div></div>
-  </details>
+  <div id="vw-deals-pane">
+    <div id="vw-favs" class="sl"></div>
+    <div class="short-head sl" id="beste-gebote">
+      <h2>Beste Angebote</h2>
+      <span class="funnel" id="vw-funnel"></span>
+    </div>
+    {% if watching %}<p class="muted small sl" id="vw-watch" style="margin-top:-4px">Prüft Verfügbarkeit …</p>{% endif %}
+    {% if ai_running %}<p class="muted small sl" style="margin-top:-4px">KI bewertet noch …</p>{% endif %}
+    <div class="short sl" id="vw-cards"></div>
+    <div class="rows sl" id="vw-rows"></div>
+    <div class="rows sl" id="vw-auctions"></div>
+    <p class="muted small ko-line sl" id="vw-ko"></p>
 
-  <details class="view" data-view="list" hx-get="/search/{{ search.id }}/results" hx-trigger="toggle once"
-           hx-target="#list-slot" hx-swap="innerHTML">
-    <summary>Alle Angebote als Liste</summary>
-    <div class="inner">{{ list_html }}</div>
-  </details>
+    <details class="view" data-view="matrix">
+      <summary>Vergleich der Finalisten</summary>
+      <div class="inner"><div class="scroll"><table id="vw-matrix"></table></div></div>
+    </details>
+
+    <details class="view" data-view="list" hx-get="/search/{{ search.id }}/results" hx-trigger="toggle once"
+             hx-target="#list-slot" hx-swap="innerHTML">
+      <summary>Alle Angebote als Liste</summary>
+      <div class="inner">{{ list_html }}</div>
+    </details>
+  </div>
+
+  <div id="vw-discover-pane" class="sl" hidden>
+    <div class="discover-bar">
+      <button type="button" class="city-chip on" data-dsort="fit">KI-Passung</button>
+      <button type="button" class="city-chip" data-dsort="new">Neueste</button>
+      <button type="button" class="city-chip" data-dsort="price">Preis ↑</button>
+      <button type="button" class="city-chip" data-dsort="fav">♥ Gemerkt</button>
+    </div>
+    <div class="discover-grid" id="vw-discover-grid">
+      <p class="muted small">Lädt Angebote …</p>
+    </div>
+  </div>
 </div>
 <script>FundusViews.render({{ (views_json or views) | tojson }}, {watching: {{ 'true' if watching else 'false' }}});</script>

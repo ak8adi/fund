@@ -16,9 +16,9 @@
     })();
   </script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='26' fill='%23141413'/%3E%3Cpath d='M31 35A31 31 0 0 1 73 77' fill='none' stroke='%238e8e93' stroke-width='6' stroke-linecap='round' opacity='.55'/%3E%3Cpath d='M31 49A18 18 0 0 1 59 77' fill='none' stroke='%238e8e93' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='36' cy='72' r='9.5' fill='%23f5f5f2'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=24">
-  <link rel="stylesheet" href="/static/views.css?v=17">
-  <script src="/static/views.js?v=6"></script>
+  <link rel="stylesheet" href="/static/style.css?v=25">
+  <link rel="stylesheet" href="/static/views.css?v=18">
+  <script src="/static/views.js?v=7"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
 </head>
 <body class="{{ 'app' if is_app }}">
@@ -237,6 +237,157 @@ async function fundusCopy(btn, ids) {
     done(copied, count);
   } catch (e) { done(false, 0); }
 }
+
+// Globale Delegation für ♥ Merken (Listenansicht) & KI-Berater-Cards
+document.addEventListener('click', async e => {
+  const favBtn = e.target.closest('.fav-toggle[data-fav-sid]');
+  if (favBtn) {
+    e.preventDefault();
+    const sid = favBtn.dataset.favSid, key = favBtn.dataset.favKey;
+    try {
+      const r = await fetch(`/search/${sid}/favorite`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({key}),
+      }).then(x => x.json());
+      if (r.ok) {
+        favBtn.classList.toggle('on', !!r.favorite);
+        favBtn.textContent = r.favorite ? '♥ Gemerkt' : '♡ Merken';
+        if (window.fundusToast) window.fundusToast(r.favorite ? 'Als Favorit gemerkt' : 'Aus Favoriten entfernt');
+      }
+    } catch (err) {}
+    return;
+  }
+});
+
+(() => {
+  function renderAdvisor(card, data) {
+    if (!data) return;
+    const msgsEl = card.querySelector('.advisor-msgs');
+    const qsEl = card.querySelector('.advisor-questions');
+    const memDet = card.querySelector('.advisor-mem-details');
+    const prefsEl = card.querySelector('[data-mem-prefs]');
+    const sumEl = card.querySelector('[data-mem-sum]');
+    const msgs = data.messages || [];
+    if (msgsEl) {
+      msgsEl.innerHTML = '';
+      if (msgs.length) {
+        msgs.slice(-8).forEach(m => {
+          const div = document.createElement('div');
+          div.className = 'advisor-msg ' + (m.role === 'user' ? 'user' : 'assistant');
+          div.textContent = m.content;
+          msgsEl.appendChild(div);
+        });
+        msgsEl.scrollTop = msgsEl.scrollHeight;
+      } else {
+        const p = document.createElement('p');
+        p.className = 'muted small advisor-empty';
+        p.textContent = 'Noch keine Analyse. Tippe auf «Analysieren» oder stell direkt eine Frage.';
+        msgsEl.appendChild(p);
+      }
+    }
+    const mem = data.memory || {};
+    const qs = mem.last_questions || [];
+    if (qsEl) {
+      qsEl.innerHTML = '';
+      qsEl.hidden = !qs.length;
+      qs.forEach(q => {
+        const box = document.createElement('div');
+        box.className = 'advisor-q';
+        const qt = document.createElement('div');
+        qt.className = 'advisor-q-text';
+        qt.textContent = q.q;
+        box.appendChild(qt);
+        if (q.options && q.options.length) {
+          const opts = document.createElement('div');
+          opts.className = 'advisor-q-opts';
+          q.options.forEach(opt => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'city-chip advisor-opt';
+            b.dataset.q = q.q;
+            b.dataset.a = opt;
+            b.textContent = opt;
+            opts.appendChild(b);
+          });
+          box.appendChild(opts);
+        }
+        qsEl.appendChild(box);
+      });
+    }
+    if (memDet && prefsEl && sumEl) {
+      prefsEl.textContent = mem.preferences || '';
+      sumEl.textContent = mem.summary || '';
+      memDet.hidden = !(mem.preferences || mem.summary);
+    }
+  }
+
+  document.querySelectorAll('.ai-advisor-card[data-advisor-scope]').forEach(card => {
+    const scope = encodeURIComponent(card.dataset.advisorScope);
+    const analyzeBtn = card.querySelector('.advisor-analyze');
+    const form = card.querySelector('.advisor-form');
+    const input = card.querySelector('.advisor-input');
+    const resetBtn = card.querySelector('.advisor-reset');
+
+    async function sendChat(text) {
+      if (!text) return;
+      input.disabled = true;
+      const sendBtn = form.querySelector('button[type="submit"]');
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const r = await fetch(`/api/advisor/${scope}/chat`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({message: text}),
+        }).then(x => x.json());
+        if (r.ok) {
+          renderAdvisor(card, r);
+          input.value = '';
+        } else if (window.fundusToast) {
+          window.fundusToast(r.error || 'KI-Berater Fehler');
+        }
+      } catch (e) {
+        if (window.fundusToast) window.fundusToast('KI-Berater nicht erreichbar');
+      } finally {
+        input.disabled = false;
+        if (sendBtn) sendBtn.disabled = false;
+      }
+    }
+
+    if (analyzeBtn) analyzeBtn.addEventListener('click', async () => {
+      const old = analyzeBtn.textContent;
+      analyzeBtn.disabled = true;
+      analyzeBtn.textContent = 'Analysiert …';
+      try {
+        const r = await fetch(`/api/advisor/${scope}/briefing`, {method: 'POST'}).then(x => x.json());
+        if (r.ok) renderAdvisor(card, r);
+        else if (window.fundusToast) window.fundusToast(r.error || 'Analyse fehlgeschlagen');
+      } catch (e) {
+        if (window.fundusToast) window.fundusToast('Analyse fehlgeschlagen');
+      } finally {
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent = old;
+      }
+    });
+
+    if (form) form.addEventListener('submit', e => {
+      e.preventDefault();
+      sendChat(input.value.trim());
+    });
+
+    card.addEventListener('click', e => {
+      const opt = e.target.closest('.advisor-opt');
+      if (!opt) return;
+      sendChat(`${opt.dataset.q} → ${opt.dataset.a}`);
+    });
+
+    if (resetBtn) resetBtn.addEventListener('click', async () => {
+      await fetch(`/api/advisor/${scope}/reset`, {method: 'POST'});
+      renderAdvisor(card, {memory: {}, messages: []});
+      if (window.fundusToast) window.fundusToast('Berater-Gedächtnis zurückgesetzt');
+    });
+  });
+})();
 </script>
 </body>
 </html>

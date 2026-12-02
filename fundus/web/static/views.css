@@ -90,6 +90,29 @@
   padding: 2px 8px;
   border-radius: 999px;
 }
+.card2.is-fav { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.card2 .bundle-tag { font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface-2); padding: 3px 8px; border-radius: 8px; }
+.card2 .img-note-tag { font-size: 12px; color: var(--muted); }
+.card2 .fav-btn {
+  position: absolute;
+  top: 8px;
+  right: 42px;
+  width: 28px;
+  height: 28px;
+  min-height: 0 !important;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  background: rgba(0,0,0,.42);
+  color: #fff;
+  font-size: 15px;
+  line-height: 28px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.card2 .fav-btn.on { background: var(--warn); color: #fff; }
 .card2 .x {
   position: absolute;
   top: 8px;
@@ -297,8 +320,10 @@ body.reordering .ov-strip:not(.lifted) { opacity: .85; }
   .card2 img { width: 104px; height: 100%; min-height: 104px; aspect-ratio: auto; }
   .card2 .b { padding: 10px 12px 11px; gap: 3px; font-size: 12.5px; line-height: 1.35; }
   .card2 .b > span:nth-child(2) { font-weight: 550; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .card2 .p { font-size: 18px; padding-right: 26px; }
+  .card2 .p { font-size: 18px; padding-right: 58px; }
   .card2 .newtag { top: 6px; left: 6px; }
+  .card2 .fav-btn { top: 6px; right: 36px; width: 26px; height: 26px; background: var(--surface-2); color: var(--muted); }
+  .card2 .fav-btn.on { background: var(--warn); color: #fff; }
   .card2 .x { top: 6px; right: 6px; width: 26px; height: 26px; background: var(--surface-2); color: var(--muted); }
   .ph { gap: 8px; }
   .ph .tile .val { font-size: 22px; }
@@ -647,3 +672,40 @@ body.ordering .ov-group-card { padding-left: 0; }
 body.ordering .ov-group-card.lifted { background: var(--surface); box-shadow: var(--shadow-hover); }
 body.ordering .ov-compact-item.lifted .ov-info { background: var(--surface); box-shadow: var(--shadow-hover); border-radius: 16px; }
 body.ordering .icon-rail { opacity: .45; pointer-events: none; }
+
+/* Ansicht-Umschalter (Beste Deals | Entdecken) & Foto-Galerie */
+.view-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  margin: 10px 0 4px;
+}
+.view-switch button {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 15px;
+  min-height: 0 !important;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.view-switch button.on { background: var(--surface); color: var(--ink); }
+.discover-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.discover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+.discover-grid .card2 > a { display: flex; flex-direction: column; }
+.discover-grid .card2 img { width: 100%; height: auto; aspect-ratio: 4/3; }
+.discover-grid .card2 .p { padding-right: 0; font-size: 17px; }
+.discover-grid .card2 .fav-btn { top: 8px; right: 40px; background: rgba(0,0,0,.45); color: #fff; }
+.discover-grid .card2 .fav-btn.on { background: var(--warn); }
+.discover-grid .card2 .x { top: 8px; right: 8px; background: rgba(0,0,0,.45); color: #fff; }

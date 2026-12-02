@@ -66,27 +66,74 @@ window.FundusViews = (function () {
       return c;
     }
 
-    // Shortlist
-    if ($('vw-funnel')) $('vw-funnel').innerHTML = D.counts.open
-      ? `<span title="Bei diesen ist kein anderes Angebot zugleich günstiger und besser"><b>${D.counts.front}</b> von ${D.counts.open}</span>` : '';
-    if ($('vw-cards')) {
-      $('vw-cards').innerHTML = front.map(o => `
-        <div class="card2">
+    const favs = O.filter(o => o.favorite && !o.ko);
+    function cardHtml(o, showWhy) {
+      const extras = [
+        o.set_items ? `<span class="bundle-tag" title="${esc(o.set_items)}">📦 Bundle: ${esc(o.set_items)}</span>` : '',
+        o.img_note && o.img_note !== 'keine Fotos ladbar' && !o.img_note.includes('nicht erkennbar')
+          ? `<span class="img-note-tag">📷 ${esc(o.img_note)}</span>` : '',
+      ].filter(Boolean).join('');
+      return `
+        <div class="card2${o.favorite ? ' is-fav' : ''}">
           <a href="${go(o)}" target="_blank" rel="noopener">${img(o, true)}
             <div class="b"><span class="p">${chf(o.pay)}${o.breakdown ? `<small class="bd">(${esc(o.breakdown)})</small>` : ''}</span>
               <span>${esc(o.title)}</span>
-              <span class="why">✓ ${esc(whyFront(o))}</span>
+              ${showWhy ? `<span class="why">✓ ${esc(whyFront(o))}</span>` : ''}
+              ${extras}
               ${catches(o).map(c => `<span class="catch">! ${esc(c)}</span>`).join('')}
               <span class="muted">${esc(o.platform)}${o.location ? ' · ' + esc(o.location) : ''}${o.age_h != null ? ' · ' + age(o.age_h) : ''}</span>
             </div></a>
           ${o.new ? '<span class="newtag">neu</span>' : ''}
-          <button class="x" title="Ausblenden" aria-label="Ausblenden" data-key="${esc(o.key)}">×</button>
-        </div>`).join('') || '<p class="muted">Noch keine Auswahl – braucht 3 bewertete Angebote.</p>';
-      $('vw-cards').querySelectorAll('.x').forEach(b => b.addEventListener('click', async () => {
-        b.closest('.card2').style.opacity = .3;
+          <button type="button" class="fav-btn${o.favorite ? ' on' : ''}" title="Merken" aria-label="Merken" data-key="${esc(o.key)}">${o.favorite ? '♥' : '♡'}</button>
+          <button type="button" class="x" title="Ausblenden" aria-label="Ausblenden" data-key="${esc(o.key)}">×</button>
+        </div>`;
+    }
+
+    function bindCardActions(container, onReload) {
+      if (!container) return;
+      container.querySelectorAll('.x').forEach(b => b.addEventListener('click', async () => {
+        const card = b.closest('.card2');
+        if (card) card.style.opacity = .3;
         await fetch(`/search/${SID}/hide`, {method: 'POST', body: new URLSearchParams({key: b.dataset.key})});
-        location.reload();
+        if (onReload) onReload(b.dataset.key);
+        else location.reload();
       }));
+      container.querySelectorAll('.fav-btn').forEach(b => b.addEventListener('click', async () => {
+        const key = b.dataset.key;
+        const r = await fetch(`/search/${SID}/favorite`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({key}),
+        }).then(x => x.json());
+        if (!r.ok) return;
+        O.forEach(o => { if (o.key === key) o.favorite = !!r.favorite; });
+        if (discoverCache) discoverCache.forEach(o => { if (o.key === key) o.favorite = !!r.favorite; });
+        renderFavs();
+        b.classList.toggle('on', !!r.favorite);
+        b.textContent = r.favorite ? '♥' : '♡';
+        b.closest('.card2')?.classList.toggle('is-fav', !!r.favorite);
+        if (window.fundusToast) window.fundusToast(r.favorite ? 'Als Favorit gemerkt' : 'Aus Favoriten entfernt');
+      }));
+    }
+
+    function renderFavs() {
+      const box = $('vw-favs');
+      if (!box) return;
+      const list = O.filter(o => o.favorite && !o.ko);
+      if (!list.length) { box.innerHTML = ''; return; }
+      box.innerHTML = `<div class="short-head"><h2>♥ Gemerkte Angebote <span class="muted small">(${list.length})</span></h2></div>`
+        + `<div class="short">${list.map(o => cardHtml(o, false)).join('')}</div>`;
+      bindCardActions(box);
+    }
+    let discoverCache = null;
+    renderFavs();
+
+    // Shortlist
+    if ($('vw-funnel')) $('vw-funnel').innerHTML = D.counts.open
+      ? `<span title="Bei diesen ist kein anderes Angebot zugleich günstiger und besser"><b>${D.counts.front}</b> von ${D.counts.open}</span>` : '';
+    if ($('vw-cards')) {
+      $('vw-cards').innerHTML = front.map(o => cardHtml(o, true)).join('') || '<p class="muted">Noch keine Auswahl – braucht 3 bewertete Angebote.</p>';
+      bindCardActions($('vw-cards'));
     }
     if ($('vw-rows')) $('vw-rows').innerHTML = rest.length ? '<h2 style="margin:18px 0 4px">Knapp dahinter</h2>' + rest.slice(0, 6).map(o => `
       <a class="row" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b>${chf(o.pay)}</b><span>${esc(o.title)}</span>` +
@@ -261,6 +308,60 @@ window.FundusViews = (function () {
     if (listBox) {
       listBox.addEventListener('toggle', () => setTimeout(ensureList, 300));
       addEventListener('load', () => setTimeout(ensureList, 300));
+    }
+
+    // Umschalter: Standard «Beste Deals» vs. visuelle Galerie «Entdecken»
+    const modeBtns = [...document.querySelectorAll('.view-switch button[data-mode]')];
+    const dealsPane = $('vw-deals-pane');
+    const discPane = $('vw-discover-pane');
+    const discGrid = $('vw-discover-grid');
+    let discSort = 'fit';
+
+    function renderDiscover() {
+      if (!discGrid || !discoverCache) return;
+      let list = discoverCache.slice();
+      if (discSort === 'fav') list = list.filter(o => o.favorite);
+      else if (discSort === 'new') list.sort((a, b) => (a.age_h ?? 1e9) - (b.age_h ?? 1e9));
+      else if (discSort === 'price') list.sort((a, b) => (a.pay ?? 1e9) - (b.pay ?? 1e9));
+      discGrid.innerHTML = list.map(o => cardHtml(o, false)).join('') || '<p class="muted">Keine passenden Angebote in dieser Ansicht.</p>';
+      bindCardActions(discGrid, key => {
+        discoverCache = discoverCache.filter(x => x.key !== key);
+        renderDiscover();
+      });
+    }
+
+    async function openDiscover() {
+      if (!discoverCache) {
+        try {
+          const r = await fetch(`/api/search/${SID}/discover`).then(x => x.json());
+          discoverCache = r.offers || [];
+        } catch (e) {
+          if (discGrid) discGrid.innerHTML = '<p class="muted">Konnte Angebote nicht laden.</p>';
+          return;
+        }
+      }
+      renderDiscover();
+    }
+
+    if (modeBtns.length && dealsPane && discPane) {
+      modeBtns.forEach(btn => btn.addEventListener('click', () => {
+        const mode = btn.dataset.mode;
+        modeBtns.forEach(b => {
+          const on = b.dataset.mode === mode;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        dealsPane.hidden = mode !== 'deals';
+        discPane.hidden = mode !== 'discover';
+        if (mode === 'discover') openDiscover();
+      }));
+    }
+    if (discPane) {
+      discPane.querySelectorAll('[data-dsort]').forEach(b => b.addEventListener('click', () => {
+        discSort = b.dataset.dsort;
+        discPane.querySelectorAll('[data-dsort]').forEach(x => x.classList.toggle('on', x === b));
+        renderDiscover();
+      }));
     }
 
     // Verfügbarkeitsprüfung beim Öffnen: warten, und nur neu laden, wenn sich oben etwas geändert hat

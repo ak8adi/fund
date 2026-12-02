@@ -311,6 +311,29 @@ def init_db() -> None:
                          platform TEXT,
                          created_at TEXT NOT NULL,
                          UNIQUE(search_id, listing_key))""")
+        if "favorite" not in h_cols:
+            c.execute("ALTER TABLE hits ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+        c.execute("""CREATE TABLE IF NOT EXISTS group_settings (
+                         group_key TEXT PRIMARY KEY,
+                         group_name TEXT NOT NULL,
+                         requirements TEXT NOT NULL DEFAULT '',
+                         updated_at TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS advisor_memory (
+                         scope_key TEXT PRIMARY KEY,
+                         summary TEXT NOT NULL DEFAULT '',
+                         preferences TEXT NOT NULL DEFAULT '',
+                         last_briefing TEXT NOT NULL DEFAULT '',
+                         last_questions TEXT NOT NULL DEFAULT '[]',
+                         last_briefing_at TEXT,
+                         updated_at TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS advisor_messages (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                         scope_key TEXT NOT NULL,
+                         role TEXT NOT NULL,
+                         content TEXT NOT NULL,
+                         questions_json TEXT,
+                         created_at TEXT NOT NULL)""")
+        c.execute("CREATE INDEX IF NOT EXISTS advisor_msg_scope ON advisor_messages(scope_key, id)")
 
 
 # ---------- Suchen ----------
@@ -695,7 +718,7 @@ def hits_for_image_check(search_id: int, prompt: str, limit: int = 1000) -> list
               WHERE h.search_id = ? AND h.hidden = 0 AND l.gone_at IS NULL AND l.image IS NOT NULL
                 AND (h.ai_relevant = 1 OR (h.ai_relevant = 0 AND h.ai_reason LIKE ? || '%'))
                 AND h.img_done IS NOT ?
-              ORDER BY h.ai_score DESC LIMIT ?"""
+              ORDER BY h.is_new DESC, h.favorite DESC, h.ai_score DESC LIMIT ?"""
     with connect() as c:
         return [_listing_row(r) for r in c.execute(sql, (search_id, REQ_FAILED, prompt, limit))]
 
@@ -875,7 +898,7 @@ def mark_notified(search_id: int, keys: list[str]) -> None:
 
 
 def hits_for_search(search_id: int, include_hidden: bool = False, limit: int = 1_000_000) -> list[dict]:
-    sql = f"""SELECT l.*, h.first_seen AS hit_seen, h.is_new, h.baseline, h.hidden, h.search_id, {HIT_AI_SELECT}
+    sql = f"""SELECT l.*, h.first_seen AS hit_seen, h.is_new, h.baseline, h.hidden, h.favorite, h.search_id, {HIT_AI_SELECT}
              FROM hits h JOIN listings l ON l.key = h.listing_key
              WHERE h.search_id = ?"""
     if not include_hidden:
@@ -1067,3 +1090,172 @@ def update_listing_draft(key: str, draft_question: str) -> None:
     with connect() as conn:
         conn.execute("UPDATE listings SET draft_question = ? WHERE key = ?", (draft_question, key))
         conn.commit()
+
+
+# ---------- Favoriten, Gruppen-KI & Berater-Gedächtnis ----------
+
+def toggle_favorite(search_id: int, listing_key: str) -> bool:
+    """Schaltet ♥ Favorit für einen Treffer um und gibt den neuen Status zurück."""
+    with connect() as c:
+        row = c.execute("SELECT favorite FROM hits WHERE search_id = ? AND listing_key = ?",
+                        (search_id, listing_key)).fetchone()
+        if not row:
+            return False
+        nxt = 0 if row["favorite"] else 1
+        c.execute("UPDATE hits SET favorite = ?, is_new = 0 WHERE search_id = ? AND listing_key = ?",
+                  (nxt, search_id, listing_key))
+        return bool(nxt)
+
+
+def favorites_for_search(search_id: int, limit: int = 15) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute(
+            """SELECT l.key AS listing_key, l.title, l.price, l.currency, l.platform, h.ai_condition, h.ai_year, h.img_note
+               FROM hits h JOIN listings l ON l.key = h.listing_key
+               WHERE h.search_id = ? AND h.favorite = 1 AND h.hidden = 0
+               ORDER BY h.first_seen DESC LIMIT ?""",
+            (search_id, limit),
+        )]
+
+
+def _group_key(group_name: str | None) -> str:
+    return (group_name or "").strip().lower()
+
+
+def get_group_settings(group_name: str | None) -> dict | None:
+    gk = _group_key(group_name)
+    if not gk:
+        return None
+    with connect() as c:
+        r = c.execute("SELECT * FROM group_settings WHERE group_key = ?", (gk,)).fetchone()
+        return dict(r) if r else None
+
+
+def all_group_settings() -> dict[str, dict]:
+    with connect() as c:
+        return {r["group_key"]: dict(r) for r in c.execute("SELECT * FROM group_settings")}
+
+
+def save_group_settings(group_name: str, requirements: str) -> None:
+    gk = _group_key(group_name)
+    if not gk:
+        return
+    req = (requirements or "").strip()
+    with connect() as c:
+        if req:
+            c.execute(
+                """INSERT INTO group_settings (group_key, group_name, requirements, updated_at)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT(group_key) DO UPDATE SET group_name=excluded.group_name,
+                     requirements=excluded.requirements, updated_at=excluded.updated_at""",
+                (gk, group_name.strip(), req, now()),
+            )
+        else:
+            c.execute("DELETE FROM group_settings WHERE group_key = ?", (gk,))
+
+
+def rename_group_settings(old_name: str | None, new_name: str | None) -> None:
+    ok, nk = _group_key(old_name), _group_key(new_name)
+    if not ok or ok == nk:
+        return
+    with connect() as c:
+        if not nk:
+            c.execute("DELETE FROM group_settings WHERE group_key = ?", (ok,))
+            return
+        row = c.execute("SELECT requirements FROM group_settings WHERE group_key = ?", (ok,)).fetchone()
+        if row:
+            c.execute(
+                """INSERT INTO group_settings (group_key, group_name, requirements, updated_at)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT(group_key) DO UPDATE SET group_name=excluded.group_name, updated_at=excluded.updated_at""",
+                (nk, new_name.strip(), row["requirements"], now()),
+            )
+            c.execute("DELETE FROM group_settings WHERE group_key = ?", (ok,))
+
+
+def effective_requirements(search: dict | None) -> str:
+    """Kombiniert Gruppen-KI-Filterung (falls gesetzt) mit Such-KI-Filterung."""
+    if not search:
+        return ""
+    own = (search.get("requirements") or "").strip()
+    gs = get_group_settings(search.get("group_name"))
+    grp = (gs.get("requirements") or "").strip() if gs else ""
+    if grp and own and grp.lower() != own.lower():
+        return f"Gruppen-Vorgaben: {grp}\nZusätzlich für diese Suche: {own}"
+    return grp or own
+
+
+def get_advisor_memory(scope_key: str) -> dict:
+    with connect() as c:
+        r = c.execute("SELECT * FROM advisor_memory WHERE scope_key = ?", (scope_key,)).fetchone()
+        if not r:
+            return {
+                "scope_key": scope_key, "summary": "", "preferences": "",
+                "last_briefing": "", "last_questions": [], "last_briefing_at": None, "updated_at": None,
+            }
+        d = dict(r)
+        try:
+            d["last_questions"] = json.loads(d.get("last_questions") or "[]")
+        except Exception:
+            d["last_questions"] = []
+        return d
+
+
+def save_advisor_memory(
+    scope_key: str,
+    *,
+    summary: str | None = None,
+    preferences: str | None = None,
+    last_briefing: str | None = None,
+    last_questions: list | None = None,
+    touch_briefing: bool = False,
+) -> None:
+    cur = get_advisor_memory(scope_key)
+    ts = now()
+    new_summary = cur["summary"] if summary is None else summary.strip()
+    new_prefs = cur["preferences"] if preferences is None else preferences.strip()
+    new_brief = cur["last_briefing"] if last_briefing is None else last_briefing.strip()
+    new_q = cur["last_questions"] if last_questions is None else last_questions
+    brief_at = ts if touch_briefing else cur["last_briefing_at"]
+    with connect() as c:
+        c.execute(
+            """INSERT INTO advisor_memory (scope_key, summary, preferences, last_briefing, last_questions, last_briefing_at, updated_at)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(scope_key) DO UPDATE SET
+                 summary=excluded.summary, preferences=excluded.preferences,
+                 last_briefing=excluded.last_briefing, last_questions=excluded.last_questions,
+                 last_briefing_at=excluded.last_briefing_at, updated_at=excluded.updated_at""",
+            (scope_key, new_summary, new_prefs, new_brief, json.dumps(new_q, ensure_ascii=False), brief_at, ts),
+        )
+
+
+def list_advisor_messages(scope_key: str, limit: int = 30) -> list[dict]:
+    with connect() as c:
+        rows = c.execute(
+            """SELECT id, role, content, questions_json, created_at
+               FROM advisor_messages WHERE scope_key = ? ORDER BY id DESC LIMIT ?""",
+            (scope_key, limit),
+        ).fetchall()
+    out = []
+    for r in reversed(rows):
+        d = dict(r)
+        try:
+            d["questions"] = json.loads(d.pop("questions_json") or "[]")
+        except Exception:
+            d["questions"] = []
+        out.append(d)
+    return out
+
+
+def add_advisor_message(scope_key: str, role: str, content: str, questions: list | None = None) -> int:
+    with connect() as c:
+        return int(c.execute(
+            "INSERT INTO advisor_messages (scope_key, role, content, questions_json, created_at) VALUES (?,?,?,?,?)",
+            (scope_key, role, content.strip(), json.dumps(questions or [], ensure_ascii=False), now()),
+        ).lastrowid)
+
+
+def clear_advisor(scope_key: str) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM advisor_memory WHERE scope_key = ?", (scope_key,))
+        c.execute("DELETE FROM advisor_messages WHERE scope_key = ?", (scope_key,))

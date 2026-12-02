@@ -151,6 +151,10 @@
       </div>
     </div>
 
+    {% if b.name and b.requirements %}
+    <hr class="setup-divider">
+    <p class="small req-line ai-req-line" style="margin:0"><svg class="ai-sparkle" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/></svg> <strong>KI-Filterung (Gruppe):</strong> {{ b.requirements }}</p>
+    {% endif %}
     {% if b.name and b.top %}
     <hr class="setup-divider">
     <a class="best-deal-banner" href="/go/{{ b.top.key | urlencode }}" target="_blank" rel="noopener">
@@ -184,6 +188,7 @@
         </div>
         <span class="btn small outlined">Öffnen ›</span>
       </a>
+      <a class="btn small ghost" href="/search/{{ s.id }}#bearbeiten" title="Suche bearbeiten" aria-label="{{ s.query }} bearbeiten">⚙︎</a>
       {% if s.unseen %}
       <button type="button" class="pill new mark-seen-pill" data-seen-ids="{{ s.id }}" data-seen-label="{{ s.query }}" title="Als gesehen markieren">
         <span class="seen-txt">{{ s.unseen }} neu</span><span class="seen-ic" aria-hidden="true">✓</span>
@@ -195,14 +200,27 @@
     </div>
   </div>
   {% endfor %}
+  {% set advisor_scope = b.advisor_scope %}
+  {% set advisor_memory = b.advisor_memory %}
+  {% set advisor_messages = b.advisor_messages %}
+  {% include "_advisor.html" %}
 </section>
 {% endfor %}
 
 {# Gruppe anlegen / bearbeiten: Bottom-Sheet #}
-<dialog id="grp-dlg" class="sheet">
+<dialog id="grp-dlg" class="sheet" data-group-reqs='{{ (group_reqs | default({})) | tojson }}'>
   <form id="grp-form">
     <h3 id="grp-title">Neue Gruppe</h3>
     <input id="grp-name" placeholder="Gruppenname" autocomplete="off" enterkeyhint="done" maxlength="60">
+    <div class="ai-filter-box" style="margin:0;padding:10px 12px">
+      <div class="ai-filter-head">
+        <span class="ai-filter-title">
+          <svg class="ai-sparkle" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/></svg>
+          KI-Filterung für die Gruppe
+        </span>
+      </div>
+      <textarea id="grp-req" rows="2" placeholder="Gemeinsame Vorgaben für alle Suchen in dieser Gruppe …" style="min-height:54px"></textarea>
+    </div>
     <p class="muted small">Welche Suchen gehören dazu? Du kaufst nur eines davon.</p>
     <div class="grp-list">
       {% for s, v in rows %}
@@ -220,7 +238,7 @@
 {% endif %}
 </div>
 
-<script src="/static/reorder.js?v=7"></script>
+<script src="/static/reorder.js?v=8"></script>
 <script>
 (() => {
   const pills = [...document.querySelectorAll('.icon-rail .icon-pill')];

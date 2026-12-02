@@ -152,10 +152,6 @@
             {% if s and s.platforms and name in s.platforms %}checked{% endif %}> {{ label }}</label>
         {% endfor %}
       </fieldset>
-      <label class="toggle-row">
-        <span><b>Sets/Bundles erlauben</b><small>Einzelpreis wird automatisch herausgerechnet</small></span>
-        <span class="toggle-sw"><input type="checkbox" name="allow_sets" {% if not s or s.allow_sets %}checked{% endif %}><i></i></span>
-      </label>
     </div>
   </details>
   <button class="btn">{{ 'Speichern' if s else 'Suche anlegen' }}</button>

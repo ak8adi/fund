@@ -264,18 +264,19 @@ def build(search_id: int) -> dict:
 
 
 def slim_for_search(v: dict) -> dict:
-    """Kompakte Nutzlast für die Suchseite (statt >1 MB Voll-JSON nur Shortlist, Finalisten & Auktionen)."""
+    """Kompakte Nutzlast für die Suchseite (statt >1 MB Voll-JSON nur Shortlist, Favoriten, Finalisten & Auktionen)."""
     offers = v["offers"]
     ko_summary: dict[str, int] = {}
     for o in offers:
         if o["ko"]:
             ko_summary[o["ko"]] = ko_summary.get(o["ko"], 0) + 1
+    favs = [o for o in offers if o.get("favorite") and not o["ko"]]
     front = [o for o in offers if o["front"]]
     rest = [o for o in offers if not o["front"] and not o["ko"] and not o.get("bidding")][:6]
     bids = [o for o in offers if o.get("bid_pay") is not None and not o["ko"]]
     seen: set[str] = set()
     compact: list[dict] = []
-    for o in front + rest + bids:
+    for o in favs + front + rest + bids:
         if o["key"] not in seen:
             seen.add(o["key"])
             compact.append(o)
@@ -291,6 +292,20 @@ def slim_for_search(v: dict) -> dict:
         "area": v["area"],
         "counts": v["counts"],
     }
+
+
+def discover_offers(v: dict, limit: int = 80) -> list[dict]:
+    """Offene, nicht aussortierte Angebote für die Entdecken-Bildergalerie."""
+    pool = [o for o in v["offers"] if not o["ko"]]
+    pool.sort(key=lambda o: (
+        not o.get("favorite"),
+        not o["front"],
+        o.get("req") != "ja",
+        -(o.get("score") or 0),
+        -(o.get("ratio") or 0),
+        o["pay"],
+    ))
+    return pool[:limit]
 
 
 def warm_cache_async() -> None:
@@ -361,6 +376,9 @@ def _build(search_id: int) -> dict:
             "drop": bool(h.get("first_price") and h.get("price") and h["price"] < h["first_price"]),
             "reason": h.get("score_reason"), "ko": ko_reason(h, pay, reference, search.get("last_run_at"), search, region), "front": False,
             "cheap_risk": bool(pay and reference and pay < scoring.SCAM_RATIO * reference and not open_bid),
+            "favorite": bool(h.get("favorite")),
+            "set_items": h.get("ai_set_items"),
+            "img_note": h.get("img_note"),
             "breakdown": _breakdown_from_plan(h, p), "new": bool(h.get("is_new")),
             "vat": round(p.import_vat) if p and p.import_vat else None,
         })
@@ -454,8 +472,9 @@ def gemini_prompt(search_ids: list[int], per_search: int = 40, max_chars: int = 
 
     for s, v in built:
         section = f"=== {s['query']} ===\n"
-        if (s.get("requirements") or "").strip():
-            section += f"KI-Filterung: {s['requirements'].strip()}\n"
+        eff_req = db.effective_requirements(s)
+        if eff_req:
+            section += f"KI-Filterung: {eff_req}\n"
         head = v["head"]
         if head.get("new"):
             section += f"Neu ab {head['new']['total']} CHF bis zu mir ({head['new']['shop']}: {head['new']['name']})\n"
