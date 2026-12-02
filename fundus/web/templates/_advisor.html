@@ -1,4 +1,4 @@
-{# Wiederverwendbarer KI-Berater (Gruppe oder Einzelsuche): Tages-Briefing, Check-Fragen & lernender Chat #}
+{# Wiederverwendbarer KI-Berater (Gruppe oder Einzelsuche): Tages-Briefing, Check-Fragen, Aktionen & Chat #}
 {% if cfg and cfg.ai and cfg.ai.gemini_api_key and advisor_scope %}
 <section class="card ai-card ai-advisor-card" data-advisor-scope="{{ advisor_scope }}">
   <div class="advisor-head">
@@ -21,8 +21,24 @@
           <div class="advisor-msg {{ m.role }}">{{ m.content }}</div>
         {% endfor %}
       {% else %}
-        <p class="muted small advisor-empty">Noch keine Analyse. Tippe auf «Analysieren» oder stell direkt eine Frage zu Angeboten, Jahrgängen oder Alternativen.</p>
+        <p class="muted small advisor-empty">Noch keine Analyse. Tippe auf «Analysieren» oder stell direkt eine Frage.</p>
       {% endif %}
+    </div>
+
+    {% set acts = advisor_memory.last_actions if advisor_memory and advisor_memory.last_actions else [] %}
+    <div class="advisor-actions"{{ ' hidden' if not acts }}>
+      {% for a in acts %}
+        <div class="advisor-action" data-action-id="{{ a.id }}">
+          <div class="advisor-action-head">
+            <b>{{ a.label }}</b>
+            {% if a.reason %}<span class="muted small">{{ a.reason }}</span>{% endif %}
+          </div>
+          <div class="advisor-action-btns">
+            <button type="button" class="btn small advisor-apply" data-action-id="{{ a.id }}">✓ Übernehmen</button>
+            <button type="button" class="btn small ghost advisor-dismiss" data-action-id="{{ a.id }}" aria-label="Verwerfen">×</button>
+          </div>
+        </div>
+      {% endfor %}
     </div>
 
     {% set qs = advisor_memory.last_questions if advisor_memory and advisor_memory.last_questions else [] %}
@@ -51,7 +67,7 @@
     </details>
 
     <form class="advisor-form">
-      <input type="text" class="advisor-input input-clean" placeholder="Frage stellen oder Vorgabe verfeinern …" autocomplete="off" enterkeyhint="send">
+      <input type="text" class="advisor-input input-clean" placeholder="Antwort tippen oder Frage stellen …" autocomplete="off" enterkeyhint="send">
       <button type="submit" class="btn small">Senden</button>
     </form>
   </div>

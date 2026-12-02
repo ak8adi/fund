@@ -139,3 +139,148 @@ def test_sparkle_toast_css_and_friendly_gemini_error():
     msg = ai._friendly_gemini_error(exc)
     assert "429" in msg
     assert "generativelanguage.googleapis.com" not in msg
+
+
+def test_gemini_429_cooldown_skips_exhausted_model(monkeypatch):
+    import httpx
+    ai._model_cooldown.clear()
+    tried: list[str] = []
+
+    def fake_post(url, json=None, headers=None, timeout=60):
+        model = url.split("/models/")[1].split(":")[0]
+        tried.append(model)
+        req = httpx.Request("POST", url)
+        if model == "m-exhausted":
+            return httpx.Response(429, request=req)
+        return httpx.Response(200, request=req, json={"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    r1 = ai._gemini_json("hi", "sys", "key", models=("m-exhausted", "m-ok"))
+    r2 = ai._gemini_json("hi", "sys", "key", models=("m-exhausted", "m-ok"))
+    assert r1 == {"ok": True} and r2 == {"ok": True}
+    assert tried == ["m-exhausted", "m-ok", "m-ok"]
+    ai._model_cooldown.clear()
+
+
+def test_advisor_apply_and_dismiss_action(monkeypatch):
+    from fundus import runner
+    get_config()["ai"]["gemini_api_key"] = "test-key"
+    sid = db.save_search({"query": "raspberry pi"})
+    started: list[list[int] | None] = []
+    monkeypatch.setattr(runner, "run_in_background", lambda trig, ids=None: started.append(ids) or True)
+    monkeypatch.setattr(ai, "start_background_evaluation", lambda s: None)
+
+    def fake_gemini(prompt, sys_inst, key, models=None, **kw):
+        return {
+            "reply": "Raspi ist oft zu teuer. Gebrauchte Mini-PCs bieten viel mehr Leistung fürs Geld.",
+            "questions": [{"q": "Für Home Assistant oder Basteln?", "options": ["Home Assistant", "GPIO Basteln"]}],
+            "actions": [
+                {
+                    "id": "a1",
+                    "type": "update_search",
+                    "label": "Raspi-Suche schärfen",
+                    "reason": "Ab Pi 4 mit 4GB+, ohne defekt",
+                    "search_id": sid,
+                    "params": {"alt_queries": ["Raspberry Pi 5"], "requirements": "mindestens Pi 4, 4GB RAM", "exclude": "defekt, gehäuse"},
+                },
+                {
+                    "id": "a2",
+                    "type": "add_search",
+                    "label": "Mini-PC Alternativen ergänzen",
+                    "reason": "Lenovo Tiny / HP Elitedesk oft stärker und günstiger",
+                    "params": {"query": "Lenovo ThinkCentre Tiny", "max_price": 180, "group_name": "Mini-Server"},
+                },
+            ],
+            "preferences": "Home-Assistant-Server",
+            "summary": "Prüfe Raspi vs. Tiny Mini-PC",
+        }
+
+    monkeypatch.setattr(ai, "_gemini_json", fake_gemini)
+
+    with TestClient(webapp.app) as client:
+        r = client.post(f"/api/advisor/s:{sid}/chat", json={"message": "Was meinst du?", "question": ""})
+        assert r.status_code == 200
+        acts = r.json()["memory"]["last_actions"]
+        assert len(acts) == 2
+
+        a1 = client.post(f"/api/advisor/s:{sid}/apply-action", json={"action_id": "a1"})
+        assert a1.status_code == 200 and a1.json()["ok"] is True
+        upd = db.get_search(sid)
+        assert "Raspberry Pi 5" in upd["alt_queries"]
+        assert "4GB" in upd["requirements"]
+        assert [sid] in started
+
+        a2 = client.post(f"/api/advisor/s:{sid}/apply-action", json={"action_id": "a2"})
+        assert a2.status_code == 200 and a2.json()["created_search_id"]
+        new_s = db.get_search(a2.json()["created_search_id"])
+        assert new_s["query"] == "Lenovo ThinkCentre Tiny"
+        assert db.get_search(sid)["group_name"] == "Mini-Server"
+
+        # Dismiss-Test auf verbleibender Aktion
+        db.save_advisor_memory(f"s:{sid}", last_actions=[{"id": "x1", "type": "update_search", "label": "Test", "reason": "", "search_id": sid, "params": {"exclude": "kaputt"}}])
+        dis = client.post(f"/api/advisor/s:{sid}/dismiss-action", json={"action_id": "x1"})
+        assert dis.status_code == 200 and dis.json()["memory"]["last_actions"] == []
+
+
+def test_advisor_new_search_draft_chat(monkeypatch):
+    from fundus import runner
+    get_config()["ai"]["gemini_api_key"] = "test-key"
+    scans: list[list[int] | None] = []
+    monkeypatch.setattr(runner, "run_in_background", lambda trig, ids=None: scans.append(ids) or True)
+    monkeypatch.setattr(ai, "start_background_evaluation", lambda s: None)
+
+    turn = {"n": 0}
+
+    def fake_gemini(prompt, sys_inst, key, models=None, **kw):
+        turn["n"] += 1
+        if turn["n"] == 1:
+            return {
+                "reply": "Für Home Assistant ist ein gebrauchter Mini-PC oft stärker als ein Pi. Ich starte die Suche direkt – welches Budget?",
+                "questions": [{"q": "Budget?", "options": ["bis 120 CHF", "bis 200 CHF"]}],
+                "setup": {
+                    "create": [{"query": "HP Elitedesk Mini", "exclude": "defekt", "requirements": "mindestens 8GB RAM"}],
+                },
+                "preferences": "Home Assistant",
+                "summary": "Mini-PC Suche gestartet",
+            }
+        return {
+            "reply": "Alles klar, Budget auf 120 CHF begrenzt.",
+            "questions": [],
+            "setup": {
+                "update": [{"max_price": 120}],
+            },
+            "preferences": "Home Assistant, max 120 CHF",
+            "summary": "Mini-PC bis 120 CHF",
+        }
+
+    monkeypatch.setattr(ai, "_gemini_json", fake_gemini)
+
+    with TestClient(webapp.app) as client:
+        page = client.get("/neue-suche").text
+        assert 'data-advisor-new="1"' in page
+        assert "Was suchst du?" in page
+
+        r1 = client.post("/api/advisor/new/chat", json={"scope_key": "draft:abc1", "message": "Günstiger Server für Home Assistant"})
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["scope_key"].startswith("s:")
+        assert len(d1["created_searches"]) == 1
+        sid = d1["created_searches"][0]["id"]
+        assert db.get_search(sid)["query"] == "HP Elitedesk Mini"
+        assert [sid] in scans
+
+        r2 = client.post("/api/advisor/new/chat", json={"scope_key": d1["scope_key"], "message": "bis 120 CHF", "question": "Budget?"})
+        assert r2.status_code == 200
+        assert db.get_search(sid)["max_price"] == 120
+        msgs = db.list_advisor_messages(d1["scope_key"])
+        assert any(m["role"] == "user" and m["content"] == "bis 120 CHF" for m in msgs)
+
+
+def test_setup_no_blue_dot_and_pot_style_updater():
+    with TestClient(webapp.app) as client:
+        idx = client.get("/").text
+        settings_html = client.get("/settings", headers={"User-Agent": "FundusApp/8"}).text
+        assert "tab-update-dot" not in idx
+        assert "update-status-line" in settings_html
+        assert "ist bereits aktuell" in settings_html
+        assert 'id="browser-apk-row"' not in settings_html

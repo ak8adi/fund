@@ -46,8 +46,8 @@
         <div class="setup-actions">
           <button type="button" id="check-update-btn" class="btn small outlined">Nach Updates suchen</button>
           <button type="button" id="install-update-btn" class="btn small" hidden>Aktualisieren</button>
-          <button type="button" id="reinstall-apk-btn" class="btn small ghost" hidden>Neu installieren</button>
         </div>
+        <div id="update-status-line" class="sub" style="margin-top:8px" hidden></div>
       </div>
       <div id="legacy-app-update-box" hidden>
         <div class="setup-row" style="align-items:flex-start">
@@ -61,6 +61,7 @@
         </div>
         <p class="muted small" style="margin:8px 0 0;word-break:break-all"><code id="legacy-apk-url"></code></p>
       </div>
+      {% if not is_app %}
       <div class="setup-row" id="browser-apk-row">
         <div>
           <div class="title">Fund Android APK (v{{ app_version_name }})</div>
@@ -68,6 +69,7 @@
         </div>
         <a href="/app.apk" download="Fund.apk" id="apk-download-link" class="btn small ghost">APK laden</a>
       </div>
+      {% endif %}
     </div>
 
     <div class="setup-head">
@@ -244,12 +246,15 @@
     const autoSw = document.getElementById('auto-update-switch');
     const checkBtn = document.getElementById('check-update-btn');
     const installBtn = document.getElementById('install-update-btn');
-    const reinstallBtn = document.getElementById('reinstall-apk-btn');
+    const statusLine = document.getElementById('update-status-line');
     const availBox = document.getElementById('update-available-box');
     const availTitle = document.getElementById('update-available-title');
     const availNotes = document.getElementById('update-available-notes');
-
-    try { verLabel.textContent = 'v' + FundusAndroid.appVersionName(); } catch (e) {}
+    let installedName = '';
+    try {
+      installedName = FundusAndroid.appVersionName();
+      verLabel.textContent = 'v' + installedName;
+    } catch (e) {}
 
     const syncAutoSwitch = () => {
       let enabled = true;
@@ -265,27 +270,22 @@
       syncAutoSwitch();
     });
 
+    let manualPending = false;
     checkBtn.addEventListener('click', () => {
-      try { FundusAndroid.checkForUpdate(true); } catch (e) {}
+      manualPending = true;
+      checkBtn.disabled = true;
+      checkBtn.textContent = 'Prüfe…';
+      if (statusLine) { statusLine.textContent = 'Prüfe auf Updates…'; statusLine.hidden = false; }
+      try { FundusAndroid.checkForUpdate(true); } catch (e) { manualPending = false; checkBtn.disabled = false; checkBtn.textContent = 'Nach Updates suchen'; }
     });
     installBtn.addEventListener('click', () => {
       try { FundusAndroid.installUpdate(); } catch (e) {}
     });
-    if (reinstallBtn && typeof FundusAndroid.installApkNow === 'function') {
-      reinstallBtn.hidden = false;
-      reinstallBtn.addEventListener('click', () => {
-        try { FundusAndroid.installApkNow(); } catch (e) {}
-      });
-    }
 
     window.addEventListener('fundus-update-state', e => {
       const st = e.detail || {};
       checkBtn.disabled = !!(st.checking || st.downloading);
       checkBtn.textContent = st.checking ? 'Prüfe…' : 'Nach Updates suchen';
-      if (reinstallBtn) {
-        reinstallBtn.disabled = !!st.downloading;
-        reinstallBtn.textContent = st.downloading ? 'Lädt…' : 'Neu installieren';
-      }
       const canInstall = !!(st.updateAvailable && st.apkAvailable);
       availBox.hidden = !canInstall;
       installBtn.hidden = !canInstall;
@@ -294,6 +294,25 @@
         availNotes.textContent = st.releaseNotes || '';
         installBtn.disabled = !!st.downloading;
         installBtn.textContent = st.downloading ? 'Lädt…' : ('Aktualisieren (v' + (st.remoteName || '') + ')');
+        if (statusLine) statusLine.hidden = true;
+        manualPending = false;
+      } else if (!st.checking && !st.downloading) {
+        const ver = st.installedName || installedName || '{{ app_version_name }}';
+        const isManual = manualPending || !!st.manual;
+        manualPending = false;
+        if (statusLine) {
+          if (st.apkAvailable === false && st.installedCode > 0) {
+            statusLine.textContent = 'Auf dem Mac ist noch keine APK gebaut.';
+            statusLine.hidden = false;
+          } else if (isManual && !st.message) {
+            statusLine.textContent = `✓ Fund v${ver} ist bereits aktuell`;
+            statusLine.hidden = false;
+            if (window.fundusToast) window.fundusToast(`Fund v${ver} ist bereits aktuell`);
+          } else if (isManual && st.message) {
+            statusLine.textContent = st.message.includes('aktuell') ? `✓ ${st.message}` : st.message;
+            statusLine.hidden = false;
+          }
+        }
       }
     });
     try { FundusAndroid.checkForUpdate(false); } catch (e) {}

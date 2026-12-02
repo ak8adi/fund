@@ -324,8 +324,12 @@ def init_db() -> None:
                          preferences TEXT NOT NULL DEFAULT '',
                          last_briefing TEXT NOT NULL DEFAULT '',
                          last_questions TEXT NOT NULL DEFAULT '[]',
+                         last_actions TEXT NOT NULL DEFAULT '[]',
                          last_briefing_at TEXT,
                          updated_at TEXT NOT NULL)""")
+        am_cols = {r["name"] for r in c.execute("PRAGMA table_info(advisor_memory)")}
+        if "last_actions" not in am_cols:
+            c.execute("ALTER TABLE advisor_memory ADD COLUMN last_actions TEXT NOT NULL DEFAULT '[]'")
         c.execute("""CREATE TABLE IF NOT EXISTS advisor_messages (
                          id INTEGER PRIMARY KEY AUTOINCREMENT,
                          scope_key TEXT NOT NULL,
@@ -1191,13 +1195,14 @@ def get_advisor_memory(scope_key: str) -> dict:
         if not r:
             return {
                 "scope_key": scope_key, "summary": "", "preferences": "",
-                "last_briefing": "", "last_questions": [], "last_briefing_at": None, "updated_at": None,
+                "last_briefing": "", "last_questions": [], "last_actions": [], "last_briefing_at": None, "updated_at": None,
             }
         d = dict(r)
-        try:
-            d["last_questions"] = json.loads(d.get("last_questions") or "[]")
-        except Exception:
-            d["last_questions"] = []
+        for col in ("last_questions", "last_actions"):
+            try:
+                d[col] = json.loads(d.get(col) or "[]")
+            except Exception:
+                d[col] = []
         return d
 
 
@@ -1208,6 +1213,7 @@ def save_advisor_memory(
     preferences: str | None = None,
     last_briefing: str | None = None,
     last_questions: list | None = None,
+    last_actions: list | None = None,
     touch_briefing: bool = False,
 ) -> None:
     cur = get_advisor_memory(scope_key)
@@ -1216,17 +1222,54 @@ def save_advisor_memory(
     new_prefs = cur["preferences"] if preferences is None else preferences.strip()
     new_brief = cur["last_briefing"] if last_briefing is None else last_briefing.strip()
     new_q = cur["last_questions"] if last_questions is None else last_questions
+    new_a = cur["last_actions"] if last_actions is None else last_actions
     brief_at = ts if touch_briefing else cur["last_briefing_at"]
     with connect() as c:
         c.execute(
-            """INSERT INTO advisor_memory (scope_key, summary, preferences, last_briefing, last_questions, last_briefing_at, updated_at)
-               VALUES (?,?,?,?,?,?,?)
+            """INSERT INTO advisor_memory (scope_key, summary, preferences, last_briefing, last_questions, last_actions, last_briefing_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?)
                ON CONFLICT(scope_key) DO UPDATE SET
                  summary=excluded.summary, preferences=excluded.preferences,
                  last_briefing=excluded.last_briefing, last_questions=excluded.last_questions,
+                 last_actions=excluded.last_actions,
                  last_briefing_at=excluded.last_briefing_at, updated_at=excluded.updated_at""",
-            (scope_key, new_summary, new_prefs, new_brief, json.dumps(new_q, ensure_ascii=False), brief_at, ts),
+            (
+                scope_key,
+                new_summary,
+                new_prefs,
+                new_brief,
+                json.dumps(new_q, ensure_ascii=False),
+                json.dumps(new_a, ensure_ascii=False),
+                brief_at,
+                ts,
+            ),
         )
+
+
+def move_advisor_scope(old_scope: str, new_scope: str) -> None:
+    """Verschiebt Verlauf und Gedächtnis von einem Entwurfs-Scope (draft:...) auf eine echte Suche oder Gruppe."""
+    if not old_scope or not new_scope or old_scope == new_scope:
+        return
+    with connect() as c:
+        c.execute("UPDATE advisor_messages SET scope_key = ? WHERE scope_key = ?", (new_scope, old_scope))
+        row = c.execute("SELECT * FROM advisor_memory WHERE scope_key = ?", (old_scope,)).fetchone()
+        if row:
+            c.execute(
+                """INSERT OR REPLACE INTO advisor_memory
+                   (scope_key, summary, preferences, last_briefing, last_questions, last_actions, last_briefing_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (
+                    new_scope,
+                    row["summary"],
+                    row["preferences"],
+                    row["last_briefing"],
+                    row["last_questions"],
+                    row["last_actions"] if "last_actions" in row.keys() else "[]",
+                    row["last_briefing_at"],
+                    row["updated_at"],
+                ),
+            )
+            c.execute("DELETE FROM advisor_memory WHERE scope_key = ?", (old_scope,))
 
 
 def list_advisor_messages(scope_key: str, limit: int = 30) -> list[dict]:

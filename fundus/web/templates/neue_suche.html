@@ -4,6 +4,75 @@
 <div class="search-head">
   <h2><a href="/" class="back" aria-label="Zurück zur Übersicht">‹</a> Neue Suche</h2>
 </div>
-<p class="muted small">Der erste Lauf liest den Bestand ein – gemeldet wird, was danach neu kommt.</p>
-<div class="card">{% include "_search_form.html" %}</div>
+{% set has_ai = cfg and cfg.ai and cfg.ai.gemini_api_key %}
+{% if has_ai %}
+<div class="view-switch" id="new-mode-switch" role="tablist" aria-label="Suchmodus" style="margin-bottom:12px">
+  <button type="button" class="view-tab active" data-new-mode="ai" aria-selected="true">✦ Mit KI-Berater</button>
+  <button type="button" class="view-tab" data-new-mode="manual" aria-selected="false">Manuell</button>
+</div>
+
+<section class="card ai-card ai-advisor-card" id="new-ai-pane" data-advisor-scope="{{ draft_scope }}" data-advisor-new="1">
+  <div class="advisor-head">
+    <span class="ai-filter-title">
+      <svg class="ai-sparkle" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/>
+      </svg>
+      KI-Kaufberatung
+      <span class="ai-badge">KI</span>
+    </span>
+  </div>
+
+  <div class="advisor-live-searches" hidden></div>
+
+  <div class="advisor-body">
+    <div class="advisor-msgs">
+      <p class="muted small advisor-empty">Sag kurz, was du suchst oder wofür du es brauchst. Ich hinterfrage die Idee kritisch und richte dir die passende Suche direkt im Hintergrund ein.</p>
+    </div>
+
+    <div class="advisor-actions" hidden></div>
+    <div class="advisor-questions" hidden></div>
+
+    <details class="advisor-mem-details" hidden>
+      <summary class="small muted">Gelerntes Profil ▾</summary>
+      <div class="advisor-mem-body">
+        <div class="small" data-mem-prefs></div>
+        <div class="muted small" data-mem-sum></div>
+      </div>
+    </details>
+
+    <form class="advisor-form">
+      <input type="text" class="advisor-input input-clean" placeholder="z.B. Suche günstigen Mini-Server für Home Assistant …" autocomplete="off" enterkeyhint="send">
+      <button type="submit" class="btn small">Senden</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<div id="new-manual-pane"{{ ' hidden' if has_ai }}>
+  <p class="muted small">Der erste Lauf liest den Bestand ein – gemeldet wird, was danach neu kommt.</p>
+  <div class="card">{% include "_search_form.html" %}</div>
+</div>
+
+{% if has_ai %}
+<script>
+(() => {
+  const sw = document.getElementById('new-mode-switch');
+  const aiPane = document.getElementById('new-ai-pane');
+  const manPane = document.getElementById('new-manual-pane');
+  if (!sw || !aiPane || !manPane) return;
+  sw.addEventListener('click', e => {
+    const btn = e.target.closest('.view-tab[data-new-mode]');
+    if (!btn) return;
+    const isAi = btn.dataset.newMode === 'ai';
+    sw.querySelectorAll('.view-tab').forEach(b => {
+      const on = b === btn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    aiPane.hidden = !isAi;
+    manPane.hidden = isAi;
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

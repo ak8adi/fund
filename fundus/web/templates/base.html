@@ -16,7 +16,7 @@
     })();
   </script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='26' fill='%23141413'/%3E%3Cpath d='M31 35A31 31 0 0 1 73 77' fill='none' stroke='%238e8e93' stroke-width='6' stroke-linecap='round' opacity='.55'/%3E%3Cpath d='M31 49A18 18 0 0 1 59 77' fill='none' stroke='%238e8e93' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='36' cy='72' r='9.5' fill='%23f5f5f2'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=26">
+  <link rel="stylesheet" href="/static/style.css?v=27">
   <link rel="stylesheet" href="/static/views.css?v=19">
   <script src="/static/views.js?v=7"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
@@ -60,7 +60,7 @@
   <nav class="tabbar" aria-label="Hauptnavigation">
     <a href="/" class="{{ 'here' if path == '/' or path.startswith('/search') }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/></svg></span>Übersicht</a>
     <a href="/neue-suche" class="{{ 'here' if path == '/neue-suche' }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>Neue Suche</a>
-    <a href="/settings" class="{{ 'here' if path == '/settings' }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="update-dot" id="tab-update-dot" hidden></span></span>Setup</a>
+    <a href="/settings" class="{{ 'here' if path == '/settings' }}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span>Setup</a>
   </nav>
   <div id="ptr" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg></div>
   {% endif %}
@@ -162,8 +162,6 @@
       }, true);
       window.addEventListener('fundus-update-state', e => {
         const st = e.detail || {};
-        const dot = document.getElementById('tab-update-dot');
-        if (dot) dot.hidden = !st.updateAvailable;
         if (st.manual && st.message) window.fundusToast(st.message);
       });
       try {
@@ -261,9 +259,54 @@ document.addEventListener('click', async e => {
 });
 
 (() => {
+  function appendUserBubble(msgsEl, text) {
+    if (!msgsEl || !text) return;
+    const empty = msgsEl.querySelector('.advisor-empty');
+    if (empty) empty.remove();
+    const div = document.createElement('div');
+    div.className = 'advisor-msg user';
+    div.textContent = text;
+    msgsEl.appendChild(div);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  function appendThinkingBubble(msgsEl, label) {
+    if (!msgsEl) return null;
+    const empty = msgsEl.querySelector('.advisor-empty');
+    if (empty) empty.remove();
+    const existing = msgsEl.querySelector('.advisor-thinking');
+    if (existing) existing.remove();
+    const div = document.createElement('div');
+    div.className = 'advisor-msg assistant advisor-thinking';
+    const txt = document.createElement('span');
+    txt.textContent = label || 'Denkt nach';
+    const dots = document.createElement('span');
+    dots.className = 'typing-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    dots.innerHTML = '<i></i><i></i><i></i>';
+    div.append(txt, dots);
+    msgsEl.appendChild(div);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+    return div;
+  }
+
   function renderAdvisor(card, data) {
     if (!data) return;
+    if (data.scope_key) card.dataset.advisorScope = data.scope_key;
+    const liveEl = card.querySelector('.advisor-live-searches');
+    if (liveEl && Array.isArray(data.created_searches)) {
+      liveEl.innerHTML = '';
+      liveEl.hidden = !data.created_searches.length;
+      data.created_searches.forEach(s => {
+        const a = document.createElement('a');
+        a.className = 'advisor-live-pill';
+        a.href = `/search/${s.id}`;
+        a.textContent = `✓ Aktiv: «${s.query}» · Öffnen ›`;
+        liveEl.appendChild(a);
+      });
+    }
     const msgsEl = card.querySelector('.advisor-msgs');
+    const actsEl = card.querySelector('.advisor-actions');
     const qsEl = card.querySelector('.advisor-questions');
     const memDet = card.querySelector('.advisor-mem-details');
     const prefsEl = card.querySelector('[data-mem-prefs]');
@@ -287,6 +330,43 @@ document.addEventListener('click', async e => {
       }
     }
     const mem = data.memory || {};
+    const acts = mem.last_actions || [];
+    if (actsEl) {
+      actsEl.innerHTML = '';
+      actsEl.hidden = !acts.length;
+      acts.forEach(a => {
+        const box = document.createElement('div');
+        box.className = 'advisor-action';
+        box.dataset.actionId = a.id;
+        const head = document.createElement('div');
+        head.className = 'advisor-action-head';
+        const b = document.createElement('b');
+        b.textContent = a.label;
+        head.appendChild(b);
+        if (a.reason) {
+          const sp = document.createElement('span');
+          sp.className = 'muted small';
+          sp.textContent = a.reason;
+          head.appendChild(sp);
+        }
+        const btns = document.createElement('div');
+        btns.className = 'advisor-action-btns';
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = 'btn small advisor-apply';
+        okBtn.dataset.actionId = a.id;
+        okBtn.textContent = '✓ Übernehmen';
+        const noBtn = document.createElement('button');
+        noBtn.type = 'button';
+        noBtn.className = 'btn small ghost advisor-dismiss';
+        noBtn.dataset.actionId = a.id;
+        noBtn.setAttribute('aria-label', 'Verwerfen');
+        noBtn.textContent = '×';
+        btns.append(okBtn, noBtn);
+        box.append(head, btns);
+        actsEl.appendChild(box);
+      });
+    }
     const qs = mem.last_questions || [];
     if (qsEl) {
       qsEl.innerHTML = '';
@@ -323,48 +403,75 @@ document.addEventListener('click', async e => {
   }
 
   document.querySelectorAll('.ai-advisor-card[data-advisor-scope]').forEach(card => {
-    const scope = encodeURIComponent(card.dataset.advisorScope);
+    const isNewMode = card.dataset.advisorNew === '1';
     const analyzeBtn = card.querySelector('.advisor-analyze');
     const form = card.querySelector('.advisor-form');
     const input = card.querySelector('.advisor-input');
     const resetBtn = card.querySelector('.advisor-reset');
+    const msgsEl = card.querySelector('.advisor-msgs');
+    const qsEl = card.querySelector('.advisor-questions');
+    let busy = false;
 
-    async function sendChat(text) {
-      if (!text) return;
+    const currentScope = () => card.dataset.advisorScope || '';
+    const encScope = () => encodeURIComponent(currentScope());
+
+    async function sendChat(text, question) {
+      if (!text || busy) return;
+      busy = true;
+      input.value = '';
       input.disabled = true;
-      const sendBtn = form.querySelector('button[type="submit"]');
+      const sendBtn = form && form.querySelector('button[type="submit"]');
       if (sendBtn) sendBtn.disabled = true;
+      if (qsEl) qsEl.hidden = true;
+      appendUserBubble(msgsEl, text);
+      const thinking = appendThinkingBubble(msgsEl, isNewMode ? 'Denkt nach & richtet ein' : 'Denkt nach');
       try {
-        const r = await fetch(`/api/advisor/${scope}/chat`, {
+        const url = isNewMode ? '/api/advisor/new/chat' : `/api/advisor/${encScope()}/chat`;
+        const payload = isNewMode
+          ? {scope_key: currentScope(), message: text, question: question || ''}
+          : {message: text, question: question || ''};
+        const r = await fetch(url, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({message: text}),
+          body: JSON.stringify(payload),
         }).then(x => x.json());
         if (r.ok) {
           renderAdvisor(card, r);
-          input.value = '';
-        } else if (window.fundusToast) {
-          window.fundusToast(r.error || 'KI-Berater Fehler');
+        } else {
+          if (thinking) thinking.remove();
+          if (qsEl && qsEl.children.length) qsEl.hidden = false;
+          if (window.fundusToast) window.fundusToast(r.error || 'KI-Berater Fehler');
         }
       } catch (e) {
+        if (thinking) thinking.remove();
+        if (qsEl && qsEl.children.length) qsEl.hidden = false;
         if (window.fundusToast) window.fundusToast('KI-Berater nicht erreichbar');
       } finally {
+        busy = false;
         input.disabled = false;
         if (sendBtn) sendBtn.disabled = false;
       }
     }
 
     if (analyzeBtn) analyzeBtn.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
       const old = analyzeBtn.textContent;
       analyzeBtn.disabled = true;
       analyzeBtn.textContent = 'Analysiert …';
+      const thinking = appendThinkingBubble(msgsEl, 'Analysiert Angebote');
       try {
-        const r = await fetch(`/api/advisor/${scope}/briefing`, {method: 'POST'}).then(x => x.json());
+        const r = await fetch(`/api/advisor/${encScope()}/briefing`, {method: 'POST'}).then(x => x.json());
         if (r.ok) renderAdvisor(card, r);
-        else if (window.fundusToast) window.fundusToast(r.error || 'Analyse fehlgeschlagen');
+        else {
+          if (thinking) thinking.remove();
+          if (window.fundusToast) window.fundusToast(r.error || 'Analyse fehlgeschlagen');
+        }
       } catch (e) {
+        if (thinking) thinking.remove();
         if (window.fundusToast) window.fundusToast('Analyse fehlgeschlagen');
       } finally {
+        busy = false;
         analyzeBtn.disabled = false;
         analyzeBtn.textContent = old;
       }
@@ -372,17 +479,57 @@ document.addEventListener('click', async e => {
 
     if (form) form.addEventListener('submit', e => {
       e.preventDefault();
-      sendChat(input.value.trim());
+      sendChat(input.value.trim(), '');
     });
 
-    card.addEventListener('click', e => {
+    card.addEventListener('click', async e => {
       const opt = e.target.closest('.advisor-opt');
-      if (!opt) return;
-      sendChat(`${opt.dataset.q} → ${opt.dataset.a}`);
+      if (opt) {
+        sendChat(opt.dataset.a, opt.dataset.q);
+        return;
+      }
+      const applyBtn = e.target.closest('.advisor-apply');
+      if (applyBtn) {
+        const aid = applyBtn.dataset.actionId;
+        applyBtn.disabled = true;
+        applyBtn.textContent = 'Übernimmt …';
+        try {
+          const r = await fetch(`/api/advisor/${encScope()}/apply-action`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action_id: aid}),
+          }).then(x => x.json());
+          if (r.ok) {
+            renderAdvisor(card, r);
+            if (window.fundusToast) window.fundusToast(r.summary || 'Änderung übernommen');
+          } else {
+            applyBtn.disabled = false;
+            applyBtn.textContent = '✓ Übernehmen';
+            if (window.fundusToast) window.fundusToast(r.error || 'Konnte nicht übernommen werden');
+          }
+        } catch (err) {
+          applyBtn.disabled = false;
+          applyBtn.textContent = '✓ Übernehmen';
+          if (window.fundusToast) window.fundusToast('Fehler beim Übernehmen');
+        }
+        return;
+      }
+      const disBtn = e.target.closest('.advisor-dismiss');
+      if (disBtn) {
+        const aid = disBtn.dataset.actionId;
+        try {
+          const r = await fetch(`/api/advisor/${encScope()}/dismiss-action`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action_id: aid}),
+          }).then(x => x.json());
+          if (r.ok) renderAdvisor(card, r);
+        } catch (err) {}
+      }
     });
 
     if (resetBtn) resetBtn.addEventListener('click', async () => {
-      await fetch(`/api/advisor/${scope}/reset`, {method: 'POST'});
+      await fetch(`/api/advisor/${encScope()}/reset`, {method: 'POST'});
       renderAdvisor(card, {memory: {}, messages: []});
       if (window.fundusToast) window.fundusToast('Berater-Gedächtnis zurückgesetzt');
     });

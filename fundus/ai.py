@@ -24,6 +24,9 @@ MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-l
 MODELS_SMART = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 MODELS_PRO = ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
+MODEL_COOLDOWN_SEC = 300.0
+_model_cooldown: dict[str, float] = {}
+
 
 def _advisor_prefs(search: dict | None) -> str:
     """Liest gelernte Nutzer-Präferenzen aus dem KI-Berater (Gruppe hat Vorrang, sonst Suche)."""
@@ -142,18 +145,24 @@ def _gemini_json(prompt: str, system_instruction: str, api_key: str,
         "contents": [{"parts": parts}],
         "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
     }
+    now_m = time.monotonic()
+    active_models = [m for m in models if _model_cooldown.get(m, 0.0) <= now_m] or list(models)
     last_exc = None
-    for model in models:
+    for model in active_models:
         for attempt in range(2):  # Zeitüberschreitung oder Überlast (5xx) sind meist nach kurzer Pause weg
             try:
                 resp = httpx.post(f"{GEMINI_URL}/{model}:generateContent", json=payload,
                                   headers=_gemini_headers(api_key), timeout=timeout)
                 resp.raise_for_status()
+                _model_cooldown.pop(model, None)
                 text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 return json.loads(text.removeprefix("```json").removeprefix("```").removesuffix("```").strip())
             except Exception as exc:
                 last_exc = exc
                 log.info("Gemini %s fehlgeschlagen: %s", model, exc)
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                    _model_cooldown[model] = time.monotonic() + MODEL_COOLDOWN_SEC
+                    break
                 transient = isinstance(exc, httpx.TimeoutException) or (
                     isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500)
                 if not transient:

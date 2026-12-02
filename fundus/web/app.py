@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -940,18 +941,56 @@ def api_advisor_briefing(scope_key: str):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
 
+@app.post("/api/advisor/new/chat")
+async def api_advisor_new_chat(request: Request):
+    data = await request.json()
+    scope_key = str((data or {}).get("scope_key") or "").strip() or f"draft:{secrets.token_hex(4)}"
+    msg = str((data or {}).get("message") or "").strip()
+    question = str((data or {}).get("question") or "").strip()
+    if not msg:
+        return JSONResponse({"ok": False, "error": "Nachricht fehlt"}, status_code=400)
+    try:
+        res = advisor.draft_chat(scope_key, msg, question=question)
+        return JSONResponse({"ok": True, **res})
+    except Exception as exc:
+        log.warning("Neue-Suche-Berater fehlgeschlagen: %s", exc)
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
 @app.post("/api/advisor/{scope_key}/chat")
 async def api_advisor_chat(request: Request, scope_key: str):
     data = await request.json()
     msg = str((data or {}).get("message") or "").strip()
+    question = str((data or {}).get("question") or "").strip()
     if not msg:
         return JSONResponse({"ok": False, "error": "Nachricht fehlt"}, status_code=400)
     try:
-        res = advisor.chat(scope_key, msg)
+        res = advisor.chat(scope_key, msg, question=question)
         return JSONResponse({"ok": True, **res})
     except Exception as exc:
         log.warning("Berater-Chat fehlgeschlagen: %s", exc)
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/advisor/{scope_key}/apply-action")
+async def api_advisor_apply_action(request: Request, scope_key: str):
+    data = await request.json()
+    action_id = str((data or {}).get("action_id") or "").strip()
+    if not action_id:
+        return JSONResponse({"ok": False, "error": "Aktion fehlt"}, status_code=400)
+    res = advisor.apply_action(scope_key, action_id)
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return JSONResponse(res)
+
+
+@app.post("/api/advisor/{scope_key}/dismiss-action")
+async def api_advisor_dismiss_action(request: Request, scope_key: str):
+    data = await request.json()
+    action_id = str((data or {}).get("action_id") or "").strip()
+    if not action_id:
+        return JSONResponse({"ok": False, "error": "Aktion fehlt"}, status_code=400)
+    return JSONResponse(advisor.dismiss_action(scope_key, action_id))
 
 
 @app.post("/api/advisor/{scope_key}/reset")
@@ -962,7 +1001,10 @@ def api_advisor_reset(scope_key: str):
 
 @app.get("/neue-suche", response_class=HTMLResponse)
 def new_search_page(request: Request):
-    return templates.TemplateResponse(request, "neue_suche.html", _ctx(request))
+    return templates.TemplateResponse(request, "neue_suche.html", _ctx(
+        request,
+        draft_scope=f"draft:{secrets.token_hex(4)}",
+    ))
 
 
 @app.post("/search/{sid}/sort")
