@@ -73,8 +73,6 @@ def ko_reason(h: dict, pay: float | None = None, reference: float | None = None,
         return where
     if _unseen(h, last_run):
         return "nicht mehr in den Suchergebnissen"
-    if pay and reference and pay < scoring.SCAM_RATIO * reference and not bidding(h):  # tiefes Gebot ist normal
-        return "unrealistisch billig"
     if h.get("ai_req") == "nein":
         return "Anforderung nicht erfüllt"
     if h.get("trust_level") == "warn":
@@ -87,15 +85,25 @@ def ko_reason(h: dict, pay: float | None = None, reference: float | None = None,
 FRONT_MIN_RATIO = 0.8   # deutlich überteuert (Wert unter 80 % des Preises) ist nie ein «bestes Angebot»
 
 
+def _mark_front(group: list[dict]) -> None:
+    if not group:
+        return
+    usable = [o for o in group if o["value"] / o["pay"] >= FRONT_MIN_RATIO] or group
+    for o in usable:
+        o["front"] = not any(
+            p is not o and p["pay"] <= o["pay"] and p["value"] >= o["value"]
+            and (p["pay"] < o["pay"] or p["value"] > o["value"])
+            for p in usable
+        )
+
+
 def pareto(offers: list[dict]) -> None:
     """Markiert front=True bei allen nicht dominierten Angeboten (ohne K.-o., ohne laufende Auktionen – deren
-    Preis steht nicht fest). Überteuertes bleibt draussen, auch wenn es das «wertvollste» ist: sonst stünde der
-    teuerste neuwertige Sessel als bestes Angebot da, nur weil kein anderer neuwertiger billiger ist."""
+    Preis steht nicht fest). Sehr günstige Spezialangebote (cheap_risk) bekommen eine eigene Front, damit sie
+    weder ausgeschlossen werden noch reguläre Top-Angebote komplett verdrängen."""
     pool = [o for o in offers if not o["ko"] and o["value"] is not None and not o.get("bidding")]
-    pool = [o for o in pool if o["value"] / o["pay"] >= FRONT_MIN_RATIO] or pool
-    for o in pool:
-        o["front"] = not any(p is not o and p["pay"] <= o["pay"] and p["value"] >= o["value"]
-                             and (p["pay"] < o["pay"] or p["value"] > o["value"]) for p in pool)
+    _mark_front([o for o in pool if not o.get("cheap_risk")])
+    _mark_front([o for o in pool if o.get("cheap_risk")])
 
 
 def _missed(hits: list[dict], fx: dict, reference: float | None, year: float | None, new_price: float | None,
@@ -107,7 +115,7 @@ def _missed(hits: list[dict], fx: dict, reference: float | None, year: float | N
         if h.get("ai_relevant") != 1 or not h.get("gone_at") or h.get("_dup") or bidding(h):
             continue  # reine Auktionen: das letzte gesehene Gebot ist nicht der Verkaufspreis
         pay = scoring.pay_price_chf(h, fx)
-        if not pay or ko_reason(h, pay, reference) in ("unrealistisch billig", "Anforderung nicht erfüllt"):
+        if not pay or (reference and pay < scoring.SCAM_RATIO * reference) or ko_reason(h, pay, reference) == "Anforderung nicht erfüllt":
             continue
         value = scoring.fair_value(h, reference, year, new_price) if reference else None
         gone.append({"key": h["key"], "title": h["title"], "pay": round(pay), "cond": h.get("ai_condition") or "unbekannt",
@@ -352,6 +360,7 @@ def _build(search_id: int) -> dict:
             "reserved": bool(h.get("reserved")), "trust": h.get("trust_level"),
             "drop": bool(h.get("first_price") and h.get("price") and h["price"] < h["first_price"]),
             "reason": h.get("score_reason"), "ko": ko_reason(h, pay, reference, search.get("last_run_at"), search, region), "front": False,
+            "cheap_risk": bool(pay and reference and pay < scoring.SCAM_RATIO * reference and not open_bid),
             "breakdown": _breakdown_from_plan(h, p), "new": bool(h.get("is_new")),
             "vat": round(p.import_vat) if p and p.import_vat else None,
         })
@@ -413,51 +422,75 @@ def grouped(rows: list[tuple[dict, dict]]) -> list[dict]:
     return blocks
 
 
-def gemini_prompt(search_ids: list[int], per_search: int = 40) -> str:
+def gemini_prompt(search_ids: list[int], per_search: int = 40, max_chars: int = 24_000) -> str:
     """Text zum Einfügen in Gemini: alle passenden, verfügbaren Angebote der Suchen mit Endpreis, Zustand, Lieferweg,
-    Link und Beschreibung – plus Neupreis und Anforderungen. Mehrere Suchen = Entweder-oder-Entscheid."""
+    Link und Beschreibung – plus Neupreis und KI-Filterung. Mehrere Suchen = Entweder-oder-Entscheid mit fairem Budget
+    pro Produkt, damit grosse Gruppen nie abgeschnitten werden."""
     searches = [s for s in (db.get_search(i) for i in search_ids) if s]
     if not searches:
         return ""
-    if len(searches) > 1:
-        names = ", ".join(f"«{s['query']}»" for s in searches)
+    built = [(s, build(s["id"])) for s in searches]
+    if len(built) > 1:
+        names = ", ".join(f"«{s['query']}»" for s, _ in built)
         text = (f"Ich will EINES dieser Produkte gebraucht kaufen (entweder–oder): {names}.\n"
-                "Welches Angebot ist insgesamt der beste Deal? Vergleiche über die Produkte hinweg, nenne die Top 5 mit "
-                "Begründung (Endpreis, Zustand, Jahrgang, Risiko, Abstand zum Neupreis) und sag, ob sich gebraucht lohnt.\n\n")
+                "Welches Angebot ist insgesamt der beste Deal? Vergleiche über alle Produkte hinweg, nenne die Top 5 mit "
+                "Begründung (Endpreis, Zustand, Jahrgang, Risiko, Abstand zum Neupreis) und sag, ob sich gebraucht lohnt.\n\n"
+                "Übersicht der Produkte:\n")
+        for s, v in built:
+            cnt = len([o for o in v["offers"] if not o["ko"]])
+            head = v["head"]
+            ab = f"ab {head['used']['pay']} CHF" if head.get("used") else "noch nichts Passendes"
+            neu = f", neu {head['new']['total']} CHF" if head.get("new") else ""
+            text += f"- {s['query']}: {cnt} Angebote ({ab}{neu})\n"
+        text += "\n"
     else:
-        text = (f"Analysiere diese Inserate für meine Suche nach «{searches[0]['query']}». Welche sind die besten Angebote? "
+        text = (f"Analysiere diese Inserate für meine Suche nach «{built[0][0]['query']}». Welche sind die besten Angebote? "
                 "Erstelle eine Rangliste der besten 30 % mit Begründung (Endpreis, Zustand, Jahrgang, Risiko, Abstand zum "
                 "Neupreis) und sag, ob sich gebraucht lohnt.\n\n")
-    for s in searches:
-        v = build(s["id"])
-        text += f"=== {s['query']} ===\n"
+
+    remaining = max(4_000, max_chars - len(text))
+    budget_per = max(1_800, remaining // len(built))
+    desc_len = 400 if len(built) == 1 else (200 if len(built) <= 3 else 130)
+
+    for s, v in built:
+        section = f"=== {s['query']} ===\n"
         if (s.get("requirements") or "").strip():
-            text += f"Muss erfüllen: {s['requirements'].strip()}\n"
+            section += f"KI-Filterung: {s['requirements'].strip()}\n"
         head = v["head"]
         if head.get("new"):
-            text += f"Neu ab {head['new']['total']} CHF bis zu mir ({head['new']['shop']}: {head['new']['name']})\n"
+            section += f"Neu ab {head['new']['total']} CHF bis zu mir ({head['new']['shop']}: {head['new']['name']})\n"
         elif head.get("successor"):
-            text += f"Nicht mehr neu erhältlich; Nachfolger neu ab {head['successor']['total']} CHF ({head['successor']['name']})\n"
+            section += f"Nicht mehr neu erhältlich; Nachfolger neu ab {head['successor']['total']} CHF ({head['successor']['name']})\n"
         if head.get("refurb"):
-            text += f"Vom Händler erneuert ab {head['refurb']['total']} CHF ({head['refurb']['shop']})\n"
+            section += f"Vom Händler erneuert ab {head['refurb']['total']} CHF ({head['refurb']['shop']})\n"
         if v["search"].get("market"):
-            text += f"Marktpreis gebraucht (Median der Angebote): {round(v['search']['market'])} CHF\n"
+            section += f"Marktpreis gebraucht (Median der Angebote): {round(v['search']['market'])} CHF\n"
         offers = [o for o in v["offers"] if not o["ko"]][:per_search]
-        text += f"{len(offers)} Angebote (Endpreis = inkl. Versand und Gebühren bis zu mir):\n\n"
+        section += f"{len(offers)} Angebote (Endpreis = inkl. Versand und Gebühren bis zu mir):\n\n"
         full = {h["key"]: h for h in db.hits_for_search(s["id"], limit=5000)}
-        for o in offers:
+        for idx, o in enumerate(offers):
             h = full.get(o["key"], {})
             price = (f"Auktion, aktuelles Gebot {o['bid_chf']} CHF, endet {str(o['ends_at'])[:16]}" if o.get("bidding")
                      else f"Endpreis {o['pay']} CHF")
             facts = " · ".join(x for x in (o["cond"] if o["cond"] != "unbekannt" else "", str(o["year"] or ""),
                                            o.get("req_note") or "", o["platform"], o.get("location") or "") if x)
-            text += f"- {o['title']}\n  {price}" + (f" ({o['breakdown']})" if o.get("breakdown") else "") + f"\n  {facts}\n"
+            base_entry = f"- {o['title']}\n  {price}" + (f" ({o['breakdown']})" if o.get("breakdown") else "") + f"\n  {facts}\n"
             if o.get("delivery"):
-                text += f"  Lieferung: {o['delivery']}\n"
+                base_entry += f"  Lieferung: {o['delivery']}\n"
             if h.get("ai_reason"):
-                text += f"  Einschätzung: {h['ai_reason']}\n"
-            text += f"  Link: {h.get('url') or ''}\n"
+                base_entry += f"  Einschätzung: {h['ai_reason'][:160]}\n"
+            base_entry += f"  Link: {h.get('url') or ''}\n"
+            desc_line = ""
             if h.get("description_full"):
-                text += "  Beschreibung: " + " ".join(h["description_full"].split())[:700] + "\n"
-            text += "\n"
+                desc_line = "  Beschreibung: " + " ".join(h["description_full"].split())[:desc_len] + "\n"
+            entry = base_entry + desc_line + "\n"
+            if len(section) + len(entry) > budget_per:
+                if idx < 3:
+                    entry = (base_entry + "\n") if len(section) + len(base_entry) + 1 <= budget_per else base_entry + "\n"
+                else:
+                    omitted = len(offers) - idx
+                    section += f"… (+ {omitted} weitere Angebote von {s['query']})\n\n"
+                    break
+            section += entry
+        text += section
     return text

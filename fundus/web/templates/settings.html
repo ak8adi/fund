@@ -46,15 +46,27 @@
         <div class="setup-actions">
           <button type="button" id="check-update-btn" class="btn small outlined">Nach Updates suchen</button>
           <button type="button" id="install-update-btn" class="btn small" hidden>Aktualisieren</button>
+          <button type="button" id="reinstall-apk-btn" class="btn small ghost" hidden>Neu installieren</button>
         </div>
-        <hr class="setup-divider">
       </div>
-      <div class="setup-row">
+      <div id="legacy-app-update-box" hidden>
+        <div class="setup-row" style="align-items:flex-start">
+          <div>
+            <div class="title">Einmaliges Update über Chrome nötig</div>
+            <div class="sub">Diese installierte App-Version kann sich noch nicht selbst aktualisieren. Danach laufen Updates automatisch direkt in der App.</div>
+          </div>
+        </div>
+        <div class="setup-actions">
+          <button type="button" id="copy-apk-url-btn" class="btn small">APK-Link für Chrome kopieren</button>
+        </div>
+        <p class="muted small" style="margin:8px 0 0;word-break:break-all"><code id="legacy-apk-url"></code></p>
+      </div>
+      <div class="setup-row" id="browser-apk-row">
         <div>
           <div class="title">Fund Android APK (v{{ app_version_name }})</div>
           <div class="sub">{% if apk_info.available %}{{ (apk_info.size_bytes / 1024) | round(0) | int }} KB · Direkt auf dem Pixel installieren{% else %}Noch keine APK gebaut (android/build-android.sh){% endif %}</div>
         </div>
-        <a href="/app.apk" class="btn small ghost">APK laden</a>
+        <a href="/app.apk" download="Fund.apk" id="apk-download-link" class="btn small ghost">APK laden</a>
       </div>
     </div>
 
@@ -65,8 +77,14 @@
       {% if app_active %}<p class="small" style="margin:0 0 12px">📱 Meldungen kommen über die <b>Fund-App</b> (zuletzt nachgefragt {{ app_seen | ago }}){% if not cfg.ntfy.enabled %} · ntfy ist aus{% endif %}.</p>
       {% else %}<p class="muted small" style="margin:0 0 12px">Die Fund-App hat sich noch nicht gemeldet.</p>{% endif %}
       <form method="post" action="/settings/notify" class="stack">
-        <label class="check"><input type="checkbox" name="on_new" {{ 'checked' if cfg.ntfy.on_new }}> <b>Neues Angebot gefunden</b> – Meldung nach jedem Scan</label>
-        <label class="check"><input type="checkbox" name="weekly" {{ 'checked' if cfg.ntfy.weekly }}> <b>Wochenübersicht</b> – Liste der Suchen mit Anzahl neuer Treffer</label>
+        <label class="toggle-row">
+          <span><b>Neues Angebot gefunden</b><small>Meldung nach jedem Scan</small></span>
+          <span class="toggle-sw"><input type="checkbox" name="on_new" {{ 'checked' if cfg.ntfy.on_new }}><i></i></span>
+        </label>
+        <label class="toggle-row">
+          <span><b>Wochenübersicht</b><small>Liste der Suchen mit Anzahl neuer Treffer</small></span>
+          <span class="toggle-sw"><input type="checkbox" name="weekly" {{ 'checked' if cfg.ntfy.weekly }}><i></i></span>
+        </label>
         <div class="row">
           <label>Wochentag <select name="weekly_day">
             {% for k, v in weekdays %}<option value="{{ k }}" {{ 'selected' if cfg.ntfy.weekly_day == k }}>{{ v }}</option>{% endfor %}
@@ -79,12 +97,12 @@
           {% for s in searches %}
           <tr>
             <td>{{ s.query }}{% if not s.active %} <span class="muted small">(pausiert)</span>{% endif %}</td>
-            <td class="c"><input type="checkbox" name="new_{{ s.id }}" {{ 'checked' if s.notify_new }} title="aktiv / passiv"></td>
-            <td class="c"><input type="checkbox" name="weekly_{{ s.id }}" {{ 'checked' if s.notify_weekly }} title="aktiv / passiv"></td>
+            <td class="c"><label class="toggle-sw mini"><input type="checkbox" name="new_{{ s.id }}" {{ 'checked' if s.notify_new }} aria-label="Neues Angebot für {{ s.query }}"><i></i></label></td>
+            <td class="c"><label class="toggle-sw mini"><input type="checkbox" name="weekly_{{ s.id }}" {{ 'checked' if s.notify_weekly }} aria-label="Wochenübersicht für {{ s.query }}"><i></i></label></td>
           </tr>
           {% endfor %}
         </table>
-        <p class="muted small" style="margin:2px 0">Haken = aktiv, kein Haken = passiv (Treffer erscheinen weiterhin hier in der App).</p>
+        <p class="muted small" style="margin:2px 0">Schalter an = aktiv, aus = passiv (Treffer erscheinen weiterhin hier in der App).</p>
         {% endif %}
         <div><button class="btn small">Speichern</button>
         {% if saved == 'notify' %}<span class="ok small">gespeichert</span>{% elif saved == 'notify-error' %}<span class="warn small">Ungültige Uhrzeit – Format HH:MM</span>{% endif %}</div>
@@ -109,8 +127,20 @@
       <span class="section-label">Technik · Zeitplan</span>
     </div>
     <div class="card">
-      <form method="post" action="/settings/schedule" class="stack">
-        <label>Uhrzeiten (kommagetrennt, 24 h) <input name="times" value="{{ cfg.schedule.times | join(', ') }}" placeholder="07:40, 18:20"></label>
+      <form method="post" action="/settings/schedule" class="stack" id="schedule-form">
+        <div class="tag-field" data-time-field>
+          <input type="hidden" name="times" value="{{ cfg.schedule.times | join(', ') }}">
+          <div class="tag-head"><span class="tag-label">Scan-Uhrzeiten (24 h)</span></div>
+          <div class="tag-entry">
+            <input type="time" class="tag-input time-input" value="08:00">
+            <button type="button" class="btn small ghost tag-confirm">+ Hinzufügen</button>
+          </div>
+          <div class="tag-tray">
+            {% for t in cfg.schedule.times %}
+              <span class="tag-chip" data-val="{{ t }}"><span>{{ t }}</span><button type="button" class="tag-rm" aria-label="{{ t }} entfernen">×</button></span>
+            {% endfor %}
+          </div>
+        </div>
         <label>Zufallsversatz ± Minuten <input name="jitter_minutes" type="number" min="0" max="120" value="{{ cfg.schedule.jitter_minutes }}"></label>
         <label>Nach manuellem Start Zeitplan pausieren (Stunden, 0 = nie) <input name="pause_after_manual_hours" type="number" min="0" max="48" step="0.5" value="{{ cfg.schedule.pause_after_manual_hours }}"></label>
         <div><button class="btn small">Speichern</button>
@@ -147,7 +177,7 @@
     <details class="card"{{ ' open' if saved == 'ntfy' or test }}>
       <summary>ntfy (Fallback-Push) {% if saved == 'ntfy' %}<span class="ok small">gespeichert</span>{% endif %}</summary>
       <form method="post" action="/settings/ntfy" class="stack">
-        <label>Topic <input name="topic" value="{{ cfg.ntfy.topic }}" placeholder="z.B. fundus-fabio-8f3k2" autocomplete="off"></label>
+        <label>Topic <input name="topic" value="{{ cfg.ntfy.topic }}" placeholder="Topic-Name" autocomplete="off"></label>
         <label>Server <input name="server" value="{{ cfg.ntfy.server }}"></label>
         <label>Token (nur bei geschütztem Server) <input name="token" value="{{ cfg.ntfy.token }}" autocomplete="off"></label>
         <div><button class="btn small">Speichern</button></div>
@@ -203,12 +233,18 @@
 
   // Android In-App-Updater (Brücke FundusAndroid)
   const box = document.getElementById('android-updater-box');
-  if (window.FundusAndroid && typeof FundusAndroid.checkForUpdate === 'function') {
+  const legacyBox = document.getElementById('legacy-app-update-box');
+  const browserRow = document.getElementById('browser-apk-row');
+  const hasNativeUpdater = !!(window.FundusAndroid && typeof FundusAndroid.checkForUpdate === 'function');
+
+  if (hasNativeUpdater) {
     box.hidden = false;
+    if (browserRow) browserRow.hidden = true;
     const verLabel = document.getElementById('app-installed-ver');
     const autoSw = document.getElementById('auto-update-switch');
     const checkBtn = document.getElementById('check-update-btn');
     const installBtn = document.getElementById('install-update-btn');
+    const reinstallBtn = document.getElementById('reinstall-apk-btn');
     const availBox = document.getElementById('update-available-box');
     const availTitle = document.getElementById('update-available-title');
     const availNotes = document.getElementById('update-available-notes');
@@ -235,11 +271,21 @@
     installBtn.addEventListener('click', () => {
       try { FundusAndroid.installUpdate(); } catch (e) {}
     });
+    if (reinstallBtn && typeof FundusAndroid.installApkNow === 'function') {
+      reinstallBtn.hidden = false;
+      reinstallBtn.addEventListener('click', () => {
+        try { FundusAndroid.installApkNow(); } catch (e) {}
+      });
+    }
 
     window.addEventListener('fundus-update-state', e => {
       const st = e.detail || {};
       checkBtn.disabled = !!(st.checking || st.downloading);
       checkBtn.textContent = st.checking ? 'Prüfe…' : 'Nach Updates suchen';
+      if (reinstallBtn) {
+        reinstallBtn.disabled = !!st.downloading;
+        reinstallBtn.textContent = st.downloading ? 'Lädt…' : 'Neu installieren';
+      }
       const canInstall = !!(st.updateAvailable && st.apkAvailable);
       availBox.hidden = !canInstall;
       installBtn.hidden = !canInstall;
@@ -251,7 +297,87 @@
       }
     });
     try { FundusAndroid.checkForUpdate(false); } catch (e) {}
+  } else if (document.body.classList.contains('app') && legacyBox) {
+    // Ältere App-Version ohne nativen In-App-Updater: klare 1-Klick-Hilfe für Chrome statt stummem Link
+    legacyBox.hidden = false;
+    if (browserRow) browserRow.hidden = true;
+    const url = location.origin + '/app.apk';
+    const urlEl = document.getElementById('legacy-apk-url');
+    const copyBtn = document.getElementById('copy-apk-url-btn');
+    if (urlEl) urlEl.textContent = url;
+    if (copyBtn) copyBtn.addEventListener('click', async () => {
+      let ok = false;
+      try { await navigator.clipboard.writeText(url); ok = true; } catch (err) {}
+      if (!ok) {
+        const ta = document.createElement('textarea');
+        ta.setAttribute('readonly', '');
+        ta.value = url;
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try { ta.setSelectionRange(0, url.length); } catch (e) {}
+        ok = document.execCommand('copy');
+        ta.remove();
+      }
+      if (window.fundusToast) {
+        window.fundusToast(ok ? 'Link kopiert – jetzt in Chrome einfügen' : 'Bitte Link manuell markieren');
+      }
+    });
   }
+
+  // Scan-Uhrzeiten als Chips verwalten
+  document.querySelectorAll('[data-time-field]').forEach(field => {
+    const hidden = field.querySelector('input[type="hidden"]');
+    const input = field.querySelector('.time-input');
+    const addBtn = field.querySelector('.tag-confirm');
+    const tray = field.querySelector('.tag-tray');
+    const form = field.closest('form');
+
+    function syncTimes() {
+      const vals = [...tray.querySelectorAll('.tag-chip')]
+        .map(c => c.dataset.val)
+        .sort((a, b) => a.localeCompare(b));
+      hidden.value = vals.join(', ');
+    }
+
+    function addTime(val) {
+      const t = String(val || '').trim();
+      if (!/^\d{2}:\d{2}$/.test(t)) return;
+      if ([...tray.querySelectorAll('.tag-chip')].some(c => c.dataset.val === t)) return;
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.dataset.val = t;
+      const lbl = document.createElement('span');
+      lbl.textContent = t;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'tag-rm';
+      rm.setAttribute('aria-label', t + ' entfernen');
+      rm.textContent = '×';
+      chip.append(lbl, rm);
+      tray.appendChild(chip);
+      const chips = [...tray.querySelectorAll('.tag-chip')].sort((a, b) => a.dataset.val.localeCompare(b.dataset.val));
+      chips.forEach(c => tray.appendChild(c));
+      syncTimes();
+    }
+
+    tray.addEventListener('click', e => {
+      const rm = e.target.closest('.tag-rm');
+      if (!rm) return;
+      rm.closest('.tag-chip').remove();
+      syncTimes();
+    });
+    addBtn.addEventListener('click', () => addTime(input.value));
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addTime(input.value);
+      }
+    });
+    if (form) form.addEventListener('submit', syncTimes);
+    syncTimes();
+  });
 })();
 </script>
 {% endblock %}

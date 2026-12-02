@@ -11,14 +11,17 @@ def _o(pay, value, ko=None):
 
 
 def test_pareto_front():
-    cheap, mid, dominated, best, lure = _o(100, 150), _o(200, 300), _o(250, 280), _o(400, 420), _o(20, 900, "unrealistisch billig")
-    offers = [cheap, mid, dominated, best, lure]
+    cheap, mid, dominated, best = _o(100, 150), _o(200, 300), _o(250, 280), _o(400, 420)
+    bargain = {**_o(20, 900), "cheap_risk": True}
+    warned = _o(20, 900, "Verkäufer fragwürdig")
+    offers = [cheap, mid, dominated, best, bargain, warned]
     views.pareto(offers)
-    assert [o["front"] for o in offers] == [True, True, False, True, False]
+    assert [o["front"] for o in offers] == [True, True, False, True, True, False]
 
 
 def test_ko_reasons():
-    assert views.ko_reason({}, 30, 100) == "unrealistisch billig"
+    assert views.ko_reason({}, 30, 100) is None
+    assert views.ko_reason({"trust_level": "warn"}, 30, 100) == "Verkäufer fragwürdig"
     assert views.ko_reason({"ai_req": "nein"}, 90, 100) == "Anforderung nicht erfüllt"
     assert views.ko_reason({"reserved": 1}, 90, 100) == "reserviert"
     assert views.ko_reason({}, 90, 100) is None
@@ -52,7 +55,7 @@ def test_auction_is_not_a_lure():
     assert views.ko_reason(auction, 260, 988) is None
     with_buy_now = {"auction": 1, "bid_price": 257, "price": 900, "bids": 17}   # sicher zu haben für 900
     assert not bidding(with_buy_now) and listing_price(with_buy_now) == 900
-    assert views.ko_reason({"price": 257}, 260, 988) == "unrealistisch billig"
+    assert views.ko_reason({"price": 257}, 260, 988) is None
 
 
 def test_search_order_by_drag():
@@ -154,3 +157,48 @@ def test_fold_rows_and_groups():
         client.post("/overview/fold", json={"search": a, "folded": False})
         assert client.post("/overview/fold", json={"folded": True}).status_code == 400
     assert db.folded() == {"s": set(), "g": {"auswahl"}}
+
+
+def test_mark_seen_single_and_group():
+    from fastapi.testclient import TestClient
+    from fundus.web import app as webapp
+
+    a, b, c = (db.save_search({"query": q}) for q in ("eins", "zwei", "drei"))
+    for idx, sid in enumerate((a, b, c)):
+        l = Listing(platform="tutti", external_id=f"new-{idx}", title=f"Item {idx}", url=f"https://x/{idx}", price=100)
+        db.upsert_listing(l, "ok", [])
+        db.add_hit(sid, l.key, True)
+    with TestClient(webapp.app) as client:
+        resp = client.post("/overview/mark-seen", json={"ids": [a, b]})
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+    by_id = {s["id"]: s for s in db.list_searches()}
+    assert by_id[a]["unseen"] == 0 and by_id[b]["unseen"] == 0 and by_id[c]["unseen"] == 1
+
+
+def test_gemini_prompt_large_group_includes_all_products():
+    from fundus import scoring
+
+    sids = []
+    long_desc = "Sehr gepflegtes Modell mit viel Zubehör, kaum benutzt, sauber gelagert. " * 12
+    for g_idx in range(5):
+        sid = db.save_search({"query": f"Produkt {g_idx + 1}", "group_name": "Vergleich"})
+        sids.append(sid)
+        for i in range(15):
+            l = Listing(
+                platform="tutti",
+                external_id=f"g{g_idx}-{i}",
+                title=f"Produkt {g_idx + 1} Angebot {i}",
+                url=f"https://x/g{g_idx}/{i}",
+                price=200 + i * 20,
+                description_full=long_desc,
+            )
+            db.upsert_listing(l, "ok", [])
+            db.add_hit(sid, l.key, False)
+            db.update_hit_ai(sid, l.key, True, "Gutes Angebot laut Text", "gut", "ja")
+        scoring.rescore_search(sid)
+    text = views.gemini_prompt(sids)
+    assert len(text) < 26_000
+    for g_idx in range(5):
+        assert f"=== Produkt {g_idx + 1} ===" in text
+        assert f"Produkt {g_idx + 1} Angebot 0" in text

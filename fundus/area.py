@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import math
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -21,6 +22,34 @@ from .config import get_config
 log = logging.getLogger(__name__)
 EARTH_KM = 6371.0
 DEFAULT_ROUTE_KM = 8
+DEFAULT_PRESET_CITIES = ("Winterthur", "Zürich", "Grabs")
+
+
+def parse_places(*raw: str | None) -> list[str]:
+    """Zerlegt Ortsangaben (komma-, semikolon- oder zeilengetrennt) in deduplizierte Städtenamen."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not item:
+            continue
+        for part in re.split(r"[,;\n]+", str(item)):
+            place = " ".join(part.split()).strip()
+            if not place:
+                continue
+            key = place.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(place)
+    return out
+
+
+def places_for_search(search: dict | None, fallback: bool = True) -> list[str]:
+    """Alle gewählten Städte einer Suche (inkl. Alt-Daten aus near_place + route_to)."""
+    places = parse_places(search.get("near_place"), search.get("route_to")) if search else []
+    if not places and fallback:
+        home = get_config().get("delivery", {}).get("home_place", "Winterthur")
+        return [home] if home else ["Winterthur"]
+    return places
 
 
 @dataclass
@@ -30,11 +59,15 @@ class Area:
     line: list[tuple[float, float]]      # Autoroute als Punkte (lat, lon), leer = keine Strecke
     corridor_km: float
     label: str
+    centers: list[tuple[float, float]] = field(default_factory=list)
+    lines: list[list[tuple[float, float]]] = field(default_factory=list)
 
     def contains(self, pos: tuple[float, float]) -> bool:
-        if self.center and km(self.center, pos) <= self.radius_km:
+        pts = self.centers or ([self.center] if self.center else [])
+        if any(km(c, pos) <= self.radius_km for c in pts):
             return True
-        return bool(self.line) and km_to_line(pos, self.line) <= self.corridor_km
+        routes = self.lines or ([self.line] if self.line else [])
+        return any(ln and km_to_line(pos, ln) <= self.corridor_km for ln in routes)
 
 
 def km(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -90,8 +123,9 @@ def locate(place: str, country: str = "CH") -> tuple[float, float] | None:
 
 def route(start: str, target: str) -> list[tuple[float, float]]:
     """Autoroute von start nach target als Punktliste (OSRM, vereinfacht), gespeichert in kv."""
-    key = f"route:{start.strip().lower()}|{target.strip().lower()}"
-    cached = db.kv_get(key)
+    s_norm, t_norm = start.strip().lower(), target.strip().lower()
+    key = f"route:{s_norm}|{t_norm}"
+    cached = db.kv_get(key) or db.kv_get(f"route:{t_norm}|{s_norm}")
     if cached:
         return [tuple(p) for p in json.loads(cached)]
     a, b = locate(start), locate(target)
@@ -113,13 +147,33 @@ def for_search(search: dict) -> Area | None:
     """Gebiet einer Suche, oder None, wenn «nur in der Nähe» aus ist."""
     if not search.get("near_km"):
         return None
-    start = (search.get("near_place") or "").strip() or get_config()["delivery"].get("home_place", "Winterthur")
-    center = locate(start)
-    target = (search.get("route_to") or "").strip()
-    line = route(start, target) if target else []
+    places = places_for_search(search, fallback=True)
+    centers = [pos for p in places if (pos := locate(p))]
+    lines: list[list[tuple[float, float]]] = []
+    if len(places) >= 2:
+        pairs = (
+            [(places[i], places[j]) for i in range(len(places)) for j in range(i + 1, len(places))]
+            if len(places) <= 5
+            else list(zip(places, places[1:]))
+        )
+        for a, b in pairs:
+            if ln := route(a, b):
+                lines.append(ln)
+    radius = float(search["near_km"])
     corridor = float(search.get("route_km") or DEFAULT_ROUTE_KM)
-    label = f"{search['near_km']:g} km um {start}" + (f" und ±{corridor:g} km entlang der Strecke nach {target}" if target else "")
-    return Area(center, float(search["near_km"]), line, corridor, label)
+    if len(places) == 1:
+        label = f"{radius:g} km um {places[0]}"
+    else:
+        label = f"{radius:g} km um {' · '.join(places)} + Weg dazwischen (±{corridor:g} km)"
+    return Area(
+        centers[0] if centers else None,
+        radius,
+        lines[0] if lines else [],
+        corridor,
+        label,
+        centers=centers,
+        lines=lines,
+    )
 
 
 def inside(area: Area, h: dict) -> bool | None:

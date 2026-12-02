@@ -135,8 +135,12 @@ public final class AppUpdater {
     }
 
     public static Outcome downloadAndInstallApk(Context ctx, UpdateInfo info, boolean silentAttempt) throws Exception {
+        return downloadAndInstallApk(ctx, info, silentAttempt, false);
+    }
+
+    public static Outcome downloadAndInstallApk(Context ctx, UpdateInfo info, boolean silentAttempt, boolean force) throws Exception {
         if (!info.apkAvailable) return Outcome.NO_APK;
-        if (info.versionCode <= currentVersionCode(ctx)) return Outcome.UP_TO_DATE;
+        if (!force && info.versionCode <= currentVersionCode(ctx)) return Outcome.UP_TO_DATE;
 
         if (Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
             if (!silentAttempt) {

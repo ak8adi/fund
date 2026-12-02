@@ -2,8 +2,11 @@ package ch.fundus.app;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -11,6 +14,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -22,18 +26,21 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.List;
 
 /**
- * Hülle für fundus auf dem Mac, erreichbar nur über Tailscale (tailnet only, HTTPS).
+ * Hülle für Fund auf dem Mac, erreichbar nur über Tailscale (tailnet only, HTTPS).
  * Die ganze Oberfläche kommt vom Mac – Änderungen dort brauchen keine neue APK.
  * Die App macht nur, was eine Webseite nicht kann: Inserate in der passenden App öffnen (Ricardo, Kleinanzeigen …),
- * fundus-Links aus Benachrichtigungen übernehmen, Zurück-Taste, In-App-Updates via PackageInstaller, Offline-Hinweis.
+ * Fund-Links aus Benachrichtigungen übernehmen, Zurück-Taste, In-App-Updates via PackageInstaller, Offline-Hinweis.
  */
 public class MainActivity extends Activity {
     private static final int LIGHT_BG = 0xFFF5F5F2;
     private static final int DARK_BG = 0xFF0B0B0C;
     private static final int LIGHT_SURFACE = 0xFFFFFFFF;
     private static final int DARK_SURFACE = 0xFF161618;
+
+    private static volatile MainActivity activeInstance = null;
 
     private WebView web;
     private String adresse = "";
@@ -59,8 +66,29 @@ public class MainActivity extends Activity {
         web.setBackgroundColor(systemDark ? DARK_BG : LIGHT_BG);
         web.addJavascriptInterface(new Bruecke(), "FundusAndroid");
         web.setWebViewClient(new Client());
+        web.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition,
+                                        String mimetype, long contentLength) {
+                Uri uri = url != null ? Uri.parse(url) : null;
+                if (istApkLink(uri) || "application/vnd.android.package-archive".equalsIgnoreCase(mimetype)) {
+                    startUpdateInstall(true);
+                    return;
+                }
+                if (uri != null) {
+                    openExternally(uri);
+                }
+            }
+        });
         setContentView(web);
-        laden(startAdresse(getIntent()));
+
+        Uri daten = getIntent() != null ? getIntent().getData() : null;
+        if (istApkLink(daten)) {
+            laden(adresse + "/settings");
+            startUpdateInstall(true);
+        } else {
+            laden(startAdresse(getIntent()));
+        }
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
@@ -69,17 +97,62 @@ public class MainActivity extends Activity {
         AppUpdater.checkInBackground(this, false);
     }
 
-    /** Alles ausserhalb von fundus (Inserate, Shops) öffnet die passende App bzw. den Browser. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void onPause() {
+        if (activeInstance == this) activeInstance = null;
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
+        super.onDestroy();
+    }
+
+    static boolean tryStartActivityFromForeground(final Intent intent) {
+        final MainActivity act = activeInstance;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return false;
+        act.runOnUiThread(() -> {
+            try {
+                act.startActivity(intent);
+            } catch (Throwable ignored) {}
+        });
+        return true;
+    }
+
+    private void openExternally(Uri ziel) {
+        try {
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, ziel).addCategory(Intent.CATEGORY_BROWSABLE);
+            if (eigeneSeite(ziel)) {
+                List<ResolveInfo> matches = getPackageManager().queryIntentActivities(viewIntent, 0);
+                for (ResolveInfo ri : matches) {
+                    if (ri.activityInfo != null && !getPackageName().equals(ri.activityInfo.packageName)) {
+                        viewIntent.setPackage(ri.activityInfo.packageName);
+                        break;
+                    }
+                }
+            }
+            startActivity(viewIntent);
+        } catch (ActivityNotFoundException ignored) {}
+    }
+
+    /** Alles ausserhalb von Fund (Inserate, Shops) öffnet die passende App bzw. den Browser; /app.apk startet natives Update. */
     private class Client extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
             Uri ziel = r.getUrl();
-            if (eigeneSeite(ziel)) return false;
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, ziel).addCategory(Intent.CATEGORY_BROWSABLE));
-            } catch (ActivityNotFoundException e) {
-                // keine App für diese Adresse – nichts tun
+            if (istApkLink(ziel)) {
+                startUpdateInstall(true);
+                return true;
             }
+            if (eigeneSeite(ziel)) return false;
+            openExternally(ziel);
             return true;
         }
 
@@ -90,7 +163,11 @@ public class MainActivity extends Activity {
     }
 
     private boolean eigeneSeite(Uri ziel) {
-        return !adresse.isEmpty() && ziel.toString().startsWith(adresse);
+        return ziel != null && !adresse.isEmpty() && ziel.toString().startsWith(adresse);
+    }
+
+    private boolean istApkLink(Uri ziel) {
+        return ziel != null && eigeneSeite(ziel) && "/app.apk".equals(ziel.getPath());
     }
 
     private String startAdresse(Intent intent) {
@@ -107,7 +184,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.getData() != null) laden(startAdresse(intent));
+        Uri daten = intent != null ? intent.getData() : null;
+        if (daten != null) {
+            if (istApkLink(daten)) {
+                laden(adresse + "/settings");
+                startUpdateInstall(true);
+            } else {
+                laden(startAdresse(intent));
+            }
+        }
     }
 
     private void nichtErreichbar() {
@@ -142,13 +227,47 @@ public class MainActivity extends Activity {
         adresse = adresse(this);
     }
 
-    /** Adresse von fundus auf dem Mac (assets/adresse.txt), ohne Schrägstrich am Ende; "" wenn sie fehlt. */
+    /** Adresse von Fund auf dem Mac (assets/adresse.txt), ohne Schrägstrich am Ende; "" wenn sie fehlt. */
     static String adresse(Context ctx) {
         try (BufferedReader r = new BufferedReader(new InputStreamReader(ctx.getAssets().open("adresse.txt"), "UTF-8"))) {
             return r.readLine().trim().replaceAll("/+$", "");
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private void startUpdateInstall(final boolean force) {
+        new Thread(() -> {
+            try {
+                emitUpdateState(false, true, lastUpdateInfo, null, false);
+                AppUpdater.UpdateInfo info = AppUpdater.fetchVersionInfo(getApplicationContext());
+                lastUpdateInfo = info;
+                emitUpdateState(false, true, info, null, false);
+                AppUpdater.Outcome res = AppUpdater.downloadAndInstallApk(
+                        getApplicationContext(), info, false, force);
+                String msg;
+                switch (res) {
+                    case NEEDS_INSTALL_PERMISSION:
+                        msg = "Bitte Installation für Fund erlauben, danach erneut tippen";
+                        break;
+                    case UP_TO_DATE:
+                        msg = "Fund ist bereits aktuell";
+                        break;
+                    case NO_APK:
+                        msg = "Keine APK auf dem Mac verfügbar";
+                        break;
+                    case COMMITTED:
+                        msg = "Update v" + info.versionName + " wird installiert…";
+                        break;
+                    default:
+                        msg = "Update konnte nicht gestartet werden";
+                }
+                emitUpdateState(false, false, info, msg, true);
+            } catch (Exception e) {
+                emitUpdateState(false, false, lastUpdateInfo,
+                        "Update fehlgeschlagen: " + e.getMessage(), true);
+            }
+        }).start();
     }
 
     private void emitUpdateState(boolean checking, boolean downloading, AppUpdater.UpdateInfo info,
@@ -203,6 +322,18 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean copyText(String text) {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) return false;
+                cm.setPrimaryClip(ClipData.newPlainText("Fund", text == null ? "" : text));
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public int appVersionCode() {
             return AppUpdater.currentVersionCode(MainActivity.this);
         }
@@ -246,38 +377,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void installUpdate() {
-            new Thread(() -> {
-                try {
-                    AppUpdater.UpdateInfo info = lastUpdateInfo != null
-                            ? lastUpdateInfo
-                            : AppUpdater.fetchVersionInfo(getApplicationContext());
-                    lastUpdateInfo = info;
-                    emitUpdateState(false, true, info, null, false);
-                    AppUpdater.Outcome res = AppUpdater.downloadAndInstallApk(
-                            getApplicationContext(), info, false);
-                    String msg;
-                    switch (res) {
-                        case NEEDS_INSTALL_PERMISSION:
-                            msg = "Bitte Installation für Fund erlauben, danach erneut tippen";
-                            break;
-                        case UP_TO_DATE:
-                            msg = "Fund ist bereits aktuell";
-                            break;
-                        case NO_APK:
-                            msg = "Keine APK auf dem Mac verfügbar";
-                            break;
-                        case COMMITTED:
-                            msg = "Update v" + info.versionName + " wird installiert…";
-                            break;
-                        default:
-                            msg = "Update konnte nicht gestartet werden";
-                    }
-                    emitUpdateState(false, false, info, msg, true);
-                } catch (Exception e) {
-                    emitUpdateState(false, false, lastUpdateInfo,
-                            "Update fehlgeschlagen: " + e.getMessage(), true);
-                }
-            }).start();
+            startUpdateInstall(false);
+        }
+
+        @JavascriptInterface
+        public void installApkNow() {
+            startUpdateInstall(true);
         }
     }
 

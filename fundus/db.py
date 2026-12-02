@@ -902,6 +902,15 @@ def mark_seen(search_id: int) -> None:
         c.execute("UPDATE hits SET is_new = 0 WHERE search_id = ?", (search_id,))
 
 
+def mark_seen_many(search_ids: list[int]) -> None:
+    ids = [int(i) for i in search_ids if i]
+    if not ids:
+        return
+    marks = ",".join("?" * len(ids))
+    with connect() as c:
+        c.execute(f"UPDATE hits SET is_new = 0 WHERE is_new = 1 AND search_id IN ({marks})", ids)
+
+
 def mark_all_seen() -> None:
     with connect() as c:
         c.execute("UPDATE hits SET is_new = 0 WHERE is_new = 1")

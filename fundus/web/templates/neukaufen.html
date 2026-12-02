@@ -49,7 +49,7 @@
     <summary>Shop ergänzen · eigener Neupreis · Info</summary>
     <div class="inner">
       <form method="post" action="/search/{{ search.id }}/shop" class="row" style="gap:8px">
-        <input name="url" type="url" required placeholder="Link zur Produktseite eines Shops, den fundus nicht gefunden hat" style="flex:1;min-width:0">
+        <input name="url" type="url" class="input-clean" required placeholder="Shop-Link (https://…)" style="flex:1;min-width:0">
         <button class="btn small">Hinzufügen</button>
       </form>
       <p class="small">Eigener Neupreis: <a href="/search/{{ search.id }}#bearbeiten">Suche bearbeiten ›</a></p>

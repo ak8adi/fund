@@ -6,7 +6,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import android.widget.Toast;
 
 /**
  * Empfängt das Ergebnis der PackageInstaller-Session (analog zu Pots AppUpdateInstallReceiver).
@@ -16,6 +19,12 @@ public class AppUpdateInstallReceiver extends BroadcastReceiver {
     public static final String ACTION_INSTALL_RESULT = "ch.fundus.app.ACTION_APP_UPDATE_INSTALL_RESULT";
     public static final String EXTRA_VERSION_NAME = "extra_version_name";
     public static final String EXTRA_SILENT_ATTEMPT = "extra_silent_attempt";
+
+    private static void toast(final Context ctx, final String msg) {
+        new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(ctx.getApplicationContext(), msg, Toast.LENGTH_LONG).show()
+        );
+    }
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -39,7 +48,19 @@ public class AppUpdateInstallReceiver extends BroadcastReceiver {
                 if (confirmIntent != null) {
                     confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     if (!silentAttempt) {
-                        context.startActivity(confirmIntent);
+                        boolean launched = MainActivity.tryStartActivityFromForeground(confirmIntent);
+                        if (!launched) {
+                            try {
+                                context.startActivity(confirmIntent);
+                                launched = true;
+                            } catch (Throwable t) {
+                                Log.w(TAG, "Direkter Start der Installations-Bestätigung blockiert: " + t.getMessage());
+                            }
+                        }
+                        if (!launched) {
+                            AppUpdater.postUpdateReadyNotification(context, versionName, confirmIntent);
+                            toast(context, "Update bereit – Benachrichtigung antippen");
+                        }
                     } else {
                         AppUpdater.postUpdateReadyNotification(context, versionName, confirmIntent);
                     }
@@ -61,6 +82,8 @@ public class AppUpdateInstallReceiver extends BroadcastReceiver {
             }
             default: {
                 Log.w(TAG, "fundus Update v" + versionName + " fehlgeschlagen (status=" + status + "): " + statusMsg);
+                String detail = (statusMsg != null && !statusMsg.trim().isEmpty()) ? statusMsg.trim() : ("Code " + status);
+                toast(context, "Fund Update fehlgeschlagen: " + detail);
                 break;
             }
         }

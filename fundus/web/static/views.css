@@ -83,7 +83,7 @@
   position: absolute;
   top: 8px;
   left: 8px;
-  background: var(--new);
+  background: #2563eb;
   color: #fff;
   font-size: 11px;
   font-weight: 700;
@@ -256,7 +256,7 @@
 .ov-offer .m { font-size: 10.5px; color: var(--muted); padding: 3px 9px 8px; margin-top: auto; white-space: nowrap; overflow: hidden;
                text-overflow: ellipsis; }
 .ov-offer .newtag, .ov-offer .auctag { position: absolute; top: 6px; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
-.ov-offer .newtag { left: 6px; background: var(--new); color: #fff; }
+.ov-offer .newtag { left: 6px; background: #2563eb; color: #fff; }
 .ov-offer .auctag { right: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); }
 
 .ov-ana { flex-basis: 124px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); padding: 11px 12px; text-decoration: none;
@@ -342,9 +342,11 @@ dialog.sheet p { margin: 0; }
 .grp-list { display: grid; max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
 .grp-list label { display: flex; align-items: center; gap: 12px; padding: 11px 2px; border-bottom: 1px solid var(--line); font-size: 15px; cursor: pointer; }
 .grp-list label:last-child { border-bottom: 0; }
-.grp-list input { width: 20px; height: 20px; flex: none; margin: 0; }
-.grp-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-list label:has(input:checked) > span:first-child { font-weight: 650; }
+.grp-list > label > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grp-list small { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.grp-list .toggle-sw { margin: 0; }
+.grp-list label:not(:has(small)) .toggle-sw { margin-left: auto; }
 .grp-btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .grp-btns #grp-del { margin-right: auto; }
 
@@ -489,7 +491,14 @@ body.ordering .ov-grp-head .g-name svg { display: none; }
 .best-deal-price { font-size: 20px; font-weight: 800; letter-spacing: -.02em; flex: none; }
 
 .focus-search-card { padding: 15px 17px; }
+.focus-search-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .focus-search-link {
+  flex: 1;
+  min-width: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -576,6 +585,8 @@ body.ordering .ov-grp-head .g-name svg { display: none; }
   margin: 0;
 }
 .ov-compact-item > .ov-info {
+  display: flex;
+  align-items: center;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -587,6 +598,8 @@ body.ordering .ov-grp-head .g-name svg { display: none; }
 }
 .ov-compact-item.paused { opacity: .55; }
 .ov-compact-item .ov-info-link {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -595,7 +608,9 @@ body.ordering .ov-grp-head .g-name svg { display: none; }
   padding: 13px 16px;
   text-decoration: none;
 }
+.row-seen-pill { margin-right: 14px; }
 .ov-row-left {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -624,7 +639,8 @@ body.ordering .ov-grp-head .g-name svg { display: none; }
 }
 .ov-row-right .pr { margin: 0; font-size: 15px; font-weight: 750; }
 .ov-row-right .chev { color: var(--muted); font-size: 18px; line-height: 1; }
-body.ordering .ov-compact-item .ov-row-right { display: none; }
+body.ordering .ov-compact-item .ov-row-right,
+body.ordering .row-seen-pill { display: none; }
 body.ordering .ov-compact-item .ov-info-link { padding-right: 56px; }
 body.ordering .ov-compact-item .handle { display: grid; }
 body.ordering .ov-group-card { padding-left: 0; }

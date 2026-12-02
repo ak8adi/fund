@@ -97,6 +97,8 @@ def _hit_message(h: dict, search: dict, platform_labels: dict[str, str]) -> str:
     if h.get("trust_level") in ("check", "warn"):
         reasons = ", ".join(h.get("trust_reasons", [])[:2])
         lines.append(f"⚠️ {h.get('trust_label', '')}{': ' + reasons if reasons else ''}")
+    if "Seriosität prüfen" in (h.get("score_reason") or ""):
+        lines.append("⚠️ Sehr günstig – Seriosität prüfen")
     return "\n".join(lines)
 
 

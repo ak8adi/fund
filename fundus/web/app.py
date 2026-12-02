@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, ai, db, icons, newprice, runner, scoring
+from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, ai, area, db, icons, newprice, runner, scoring
 from ..adapters import all_adapters, adapter_for_source
 from ..adapters.base import BlockedError, GoneError, fetch_html
 from ..adapters.extract import extract_description_from_page, shipping_from_page
@@ -154,6 +154,8 @@ def _source_label(source: str | None, platform: str) -> str:
 
 
 templates.env.globals["source_label"] = _source_label
+templates.env.globals["area_places"] = lambda s: area.places_for_search(s, fallback=False)
+templates.env.globals["preset_cities"] = area.DEFAULT_PRESET_CITIES
 
 
 def _num(value: str | None) -> float | None:
@@ -171,6 +173,19 @@ def _ctx(request: Request, **kw) -> dict:
     cfg = get_config()
     evaluated, total = db.get_ai_progress()
     apk_available, apk_size, apk_sha256 = _get_apk_info()
+    all_searches = db.list_searches()
+    groups = sorted({s["group_name"] for s in all_searches if s.get("group_name")})
+    group_items = [
+        {
+            "name": g,
+            "icon_svg": icons.get_icon(
+                f"g:{g.lower()}",
+                g,
+                [s["query"] for s in all_searches if s.get("group_name") == g],
+            ),
+        }
+        for g in groups
+    ]
 
     from .. import ai
 
@@ -182,7 +197,8 @@ def _ctx(request: Request, **kw) -> dict:
         "next_runs": next_runs(state["scheduler"]),
         "ntfy_ok": bool(cfg["ntfy"].get("topic")),
         "adapters": [(a.name, a.label) for a in all_adapters(cfg)],
-        "groups": sorted({s["group_name"] for s in db.list_searches() if s.get("group_name")}),
+        "groups": groups,
+        "group_items": group_items,
         "cfg": cfg,
         "ai_progress": {"evaluated": evaluated, "total": total},
         "app_version_code": APP_VERSION_CODE,
@@ -224,11 +240,11 @@ def _go_page(listing: dict, status: str) -> HTMLResponse:
             "reserved": "ist laut Plattform reserviert."}[status]
     from html import escape
     return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<link rel="stylesheet" href="/static/style.css?v=20"><title>fundus</title>
+<link rel="stylesheet" href="/static/style.css?v=23"><title>Fund</title>
 <main class="wrap" style="max-width:560px;margin:12vh auto;padding:0 16px">
 <div class="card"><h2 style="margin-top:0">{escape(listing['title'])}</h2>
 <p>Dieses Inserat {text}</p>
-<p class="muted small">fundus hat es eben auf der Plattform geprüft und in der Suche markiert.</p>
+<p class="muted small">Fund hat es eben auf der Plattform geprüft und in der Suche markiert.</p>
 <p><a class="btn" href="javascript:history.back()">Zurück</a>
 <a class="btn small" style="margin-left:8px" href="{escape(listing['url'])}" rel="noopener">Trotzdem öffnen</a></p></div></main>""")
 
@@ -351,9 +367,21 @@ async def api_regenerate_icon(request: Request):
 
 @app.post("/overview/mark-seen")
 async def overview_mark_seen(request: Request):
-    db.mark_all_seen()
-    if "application/json" in request.headers.get("accept", "") or request.headers.get("x-requested-with"):
-        return JSONResponse({"ok": True})
+    ids: list[int] = []
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and isinstance(body.get("ids"), list):
+            ids = [int(i) for i in body["ids"] if str(i).isdigit()]
+    except Exception:
+        ids = []
+    if ids:
+        db.mark_seen_many(ids)
+    else:
+        db.mark_all_seen()
+    if ("application/json" in request.headers.get("accept", "")
+            or "application/json" in request.headers.get("content-type", "")
+            or request.headers.get("x-requested-with")):
+        return JSONResponse({"ok": True, "ids": ids})
     return RedirectResponse("/", status_code=303)
 
 
@@ -537,11 +565,11 @@ def _area_fields(near, near_km: str, near_place: str, route_to: str, route_km: s
     """Formularfelder «In der Nähe»: nur gespeichert, wenn der Haken gesetzt ist. Orte werden gleich nachgeschlagen."""
     if not near:
         return {"near_km": None, "near_place": None, "route_to": None, "route_km": None}
-    fields = {"near_km": _num(near_km) or 30, "near_place": near_place.strip() or None,
-              "route_to": route_to.strip() or None, "route_km": _num(route_km) or None}
+    places = area.parse_places(near_place, route_to)
+    fields = {"near_km": _num(near_km) or 30, "near_place": ", ".join(places) if places else None,
+              "route_to": None, "route_km": _num(route_km) or None}
     try:
-        from .. import area
-        area.for_search(fields)  # Startort und Strecke einmal nachschlagen (danach aus dem Cache)
+        area.for_search(fields)  # Orte und Verbindungsstrecken einmal nachschlagen (danach aus dem Cache)
     except Exception as exc:
         log.warning("Gebiet nicht bestimmbar: %s", exc)
     return fields

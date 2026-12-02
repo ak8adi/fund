@@ -46,10 +46,10 @@ FACTS_INSTRUCTION = """Antworte AUSSCHLIESSLICH mit gültigem JSON: ein Array mi
   "fracht" (Möbel o.ä., zu gross oder schwer für ein Paket)
 - weight_kg: (number) geschätztes Versandgewicht in kg
 - single_price_estimated: (boolean) true, wenn single_price geschätzt und nicht im Text genannt ist
-- req: nur wenn Anforderungen genannt sind: "ja" (klar erfüllt), "nein" (klar nicht erfüllt) oder "unklar"
-  (Angabe fehlt im Inserat); sonst null
-- req_note: (string oder null) die gefundene Angabe zu den Anforderungen, ganz kurz, z.B. "Länge 140 cm",
-  "Länge nicht angegeben", "180 × 90 cm"
+- req: nur wenn KI-Filterung (freie Nutzervorgaben) gesetzt ist: "ja" (alle harten Vorgaben klar erfüllt),
+  "nein" (mindestens eine harte Vorgabe/Ausschluss klar verletzt) oder "unklar" (wichtige Angabe fehlt im Inserat); sonst null
+- req_note: (string oder null) ganz kurze, präzise Zusammenfassung zu den Vorgaben der KI-Filterung (max. 120 Zeichen),
+  z.B. "140 × 80 cm, ausziehbar" oder "nur 120 cm (gesucht 130–150)" oder "Länge fehlt"
 - scam: (boolean) true bei klaren Hinweisen auf Betrug in Beschreibung oder seller_chat, z.B. Vorauskasse per
   Freunde-Zahlung, Kontakt nur über WhatsApp/E-Mail, Kurierdienst-Masche oder ein Vermerk wie «Betrug»; sonst false
 Bewerte NICHT, ob der Preis gut ist – das rechnet das Programm selbst."""
@@ -71,11 +71,15 @@ Produkt auch einzeln verkauft wird: dann relevant = true und single_price setzen
         prompt += """Sets mit dem gesuchten Produkt sind relevant; set_items und single_price (genannt oder geschätzt) setzen.
 """
     if (search.get("requirements") or "").strip():
-        prompt += f"""Meine Anforderungen: «{search["requirements"].strip()}»
-Prüfe sie an Titel, Beschreibung und Verkäufer-Chat. Rechne Einheiten um (z.B. 1,4 m = 140 cm; «140x80» bei Tischen
-heisst meist Länge × Breite). Klar nicht erfüllt → req = "nein", reason nennt den Wert. Steht die Angabe nirgends
-→ req = "unklar". WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig von den Anforderungen,
-die wertet das Programm über req selbst aus.
+        prompt += f"""KI-Filterung (freie Vorgaben des Nutzers): «{search["requirements"].strip()}»
+Der Text kann ganz frei und unstrukturiert formuliert sein (mehrere Kriterien, harte Muss-Bedingungen, Ausschlüsse/Dealbreaker, aber auch weiche Wünsche wie «gerne», «lieber», «ideal»).
+Zerlege die Vorgaben gedanklich in einzelne Punkte und prüfe JEDES Inserat einzeln sehr sorgfältig und clever anhand von Titel, Beschreibung, Preis/Set-Inhalt und Verkäufer-Chat:
+- Rechne Einheiten, Formate, Synonyme und implizite Hinweise mit ein (z.B. 1,4 m = 140 cm; «140x80» bei Tischen = Länge × Breite; Modelljahre/Generationen, Widersprüche zwischen Titel und Beschreibung).
+- Harte Muss-Vorgabe oder Ausschluss klar verletzt → req = "nein", req_note nennt knapp das verletzte Kriterium/den gefundenen Wert.
+- Alle harten Vorgaben klar erfüllt (weiche Wünsche sind Bonus, kein Ausschluss) → req = "ja", req_note fasst die geprüften Kernfakten knapp zusammen (inkl. auffälliger Hinweise zu weichen Wünschen).
+- Mindestens eine harte Vorgabe im Inserat nicht überprüfbar und keine verletzt → req = "unklar", req_note nennt konkret, welche Angabe fehlt.
+- reason enthält ein kurzes, kluges 1-Satz-Fazit zum Produkt inkl. Einordnung zur KI-Filterung.
+WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig von der KI-Filterung, die wertet das Programm über req selbst aus.
 """
     if search.get("id"):
         fb = db.manual_feedback_for_search(search["id"], limit=15)
@@ -164,7 +168,7 @@ def _store_facts(search: dict, r: dict) -> bool:
     req = r.get("req") if r.get("req") in ("ja", "nein", "unklar") else None
     if not (search.get("requirements") or "").strip():
         req = None
-    note = str(r["req_note"])[:80] if req and r.get("req_note") else None
+    note = str(r["req_note"])[:120] if req and r.get("req_note") else None
     if req == "nein" and relevant:
         relevant, reason = False, f"{db.REQ_FAILED} ({note or 'laut Inserat'})"
     db.update_hit_ai(search["id"], key, relevant, reason, condition, shipping, single, year, ship_cost, req, note,
@@ -257,7 +261,7 @@ def evaluate_listings(search_id: int) -> int:
         "key": h["key"],
         "title": h["title"],
         "price": price_text(h),
-        "description": (h.get("description_full") or "")[:1000],
+        "description": (h.get("description_full") or "")[:1800],
         "seller_chat": (h.get("seller_chat") or "")[:1000],
     } for h in to_evaluate]
     try:
@@ -312,7 +316,7 @@ def _image_prompt(search: dict, h: dict) -> str:
 Prüfauftrag für die Fotos: «{search["image_prompt"].strip()}»
 """
     if (search.get("requirements") or "").strip():
-        prompt += f"Meine Anforderungen: «{search['requirements'].strip()}»\n"
+        prompt += f"KI-Filterung (Nutzervorgaben): «{search['requirements'].strip()}»\n"
     facts = {k: h.get(k) for k in ("ai_reason", "ai_condition", "ai_year", "ai_req", "ai_req_note") if h.get(k)}
     return prompt + "Inserat:\n" + json.dumps({
         "title": h["title"],
@@ -356,7 +360,7 @@ def _store_image_result(search: dict, h: dict, r: dict, prompt: str) -> None:
     finding = str(r.get("finding") or "")[:120] or None
     has_req = bool((search.get("requirements") or "").strip())
     req = r.get("req") if has_req and r.get("req") in ("ja", "nein") else h.get("ai_req")
-    req_note = (str(r["req_note"])[:80] if has_req and r.get("req") in ("ja", "nein") and r.get("req_note")
+    req_note = (str(r["req_note"])[:120] if has_req and r.get("req") in ("ja", "nein") and r.get("req_note")
                 else h.get("ai_req_note"))
     old_reason = h.get("ai_reason") or ""
     relevant = h.get("ai_relevant") == 1 or (old_reason.startswith(db.REQ_FAILED) and req == "ja")
@@ -541,7 +545,7 @@ def reevaluate_single_listing(key: str, search_id: int) -> bool:
         "key": key,
         "title": h["title"],
         "price": f"{h['price']:g} {h.get('currency') or ''}".strip() if h.get("price") else "Preis offen",
-        "description": (h.get("description_full") or "")[:1000],
+        "description": (h.get("description_full") or "")[:1800],
         "seller_chat": (h.get("seller_chat") or "")[:1500],
     }
     prompt = _facts_prompt(search, [item]) + ("\nseller_chat ist die Antwort des Verkäufers oder eine Notiz von mir"

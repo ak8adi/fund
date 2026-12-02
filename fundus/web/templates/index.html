@@ -51,7 +51,7 @@
         </div>
       </div>
       <div class="hero-actions">
-        {% if total_unseen %}<button type="button" class="btn small ghost" id="mark-all-seen">Gesehen</button>{% endif %}
+        {% if total_unseen %}<button type="button" class="btn small ghost" id="mark-all-seen">Alle gesehen</button>{% endif %}
         {% if rows | length > 1 %}<button type="button" class="btn small ghost" id="order-toggle">Ordnen</button>{% endif %}
         {% if not is_app %}<a class="btn small" href="/neue-suche">＋ Neue Suche</a>{% endif %}
       </div>
@@ -65,8 +65,7 @@
         <span class="handle" aria-label="Ziehen zum Verschieben">≡</span>
         <a class="ov-info-link" href="/search/{{ s.id }}">
           <span class="ov-row-left">
-            <span class="name">{{ s.query }}</span>
-            {% if s.unseen %}<span class="pill new">{{ s.unseen }} neu</span>{% elif not s.active %}<span class="pill">pausiert</span>{% endif %}
+            <span class="name">{{ s.query }}{% if not s.active %} <span class="pill">pausiert</span>{% endif %}</span>
             <span class="meta-line tnum">
               {% if v.counts.open %}{{ v.counts.open }} verfügbar{% else %}0 offen{% endif %}
               {% if hd.verdict and hd.verdict.against == 'neu' %}
@@ -81,6 +80,11 @@
             <span class="chev" aria-hidden="true">›</span>
           </span>
         </a>
+        {% if s.unseen %}
+        <button type="button" class="pill new mark-seen-pill row-seen-pill" data-seen-ids="{{ s.id }}" data-seen-label="{{ s.query }}" title="Als gesehen markieren">
+          <span class="seen-txt">{{ s.unseen }} neu</span><span class="seen-ic" aria-hidden="true">✓</span>
+        </button>
+        {% endif %}
       </div>
     </div>
   {% endmacro %}
@@ -88,14 +92,18 @@
   <div class="ov">
     {% for b in blocks %}
     {% if b.name %}
-    <section class="ov-grp card ov-group-card" data-group="{{ b.name }}">
+    <section class="ov-grp card ov-group-card" data-group="{{ b.name }}" data-tab-key="{{ b.key }}">
       <div class="ov-grp-head">
         <button type="button" class="g-name" data-jump="{{ b.key }}" title="{{ b.name }} öffnen">
           <span class="g-ico-mini">{{ b.icon_svg | safe }}</span>
           <span>{{ b.name }}</span>
           <span class="muted small tnum">({{ b.rows | length }})</span>
         </button>
-        {% if b.unseen %}<span class="pill new">{{ b.unseen }} neu</span>{% endif %}
+        {% if b.unseen %}
+        <button type="button" class="pill new mark-seen-pill grp-seen-pill" data-seen-ids="{{ b.ids | join(',') }}" data-seen-label="{{ b.name }}" title="Gruppe als gesehen markieren">
+          <span class="seen-txt">{{ b.unseen }} neu</span><span class="seen-ic" aria-hidden="true">✓</span>
+        </button>
+        {% endif %}
         <button type="button" class="g-edit" data-group="{{ b.name }}">Bearbeiten</button>
         <span class="handle" aria-label="Gruppe verschieben">≡</span>
         <button type="button" class="g-copy" title="Gruppe für Gemini kopieren" aria-label="Gruppe für Gemini kopieren" onclick="fundusCopy(this, '{{ b.ids | join(',') }}')">⧉</button>
@@ -127,11 +135,12 @@
           <h2 class="focus-title">{{ label }}</h2>
           <div class="muted small tnum">
             {% if b.name %}{{ b.rows | length }} {{ 'Suche' if b.rows | length == 1 else 'Suchen' }} · Entweder-oder-Gruppe{% else %}Einzelsuche{% endif %}
-            {% if b.unseen %} · <b>{{ b.unseen }} neu</b>{% endif %}
+            <span data-focus-unseen="{{ b.key }}"{% if not b.unseen %} hidden{% endif %}> · <b>{{ b.unseen }} neu</b></span>
           </div>
         </div>
       </div>
       <div class="focus-actions">
+        <button type="button" class="btn small ghost mark-seen-btn" data-seen-ids="{{ b.ids | join(',') }}" data-seen-label="{{ label }}"{% if not b.unseen %} hidden{% endif %}>✓ Gelesen</button>
         <button type="button" class="btn small ghost icon-regen" data-key="{{ b.key }}" data-label="{{ label }}" data-queries='{{ (b.rows | map(attribute=0) | map(attribute="query") | list) | tojson }}' title="KI-Icon neu zeichnen">↻ Icon</button>
         {% if b.name %}
         <button type="button" class="btn small ghost g-edit" data-group="{{ b.name }}">Bearbeiten</button>
@@ -157,13 +166,13 @@
 
   {% for s, v in b.rows %}
   {% set hd = v.head %}
-  <div class="card focus-search-card">
+  <div class="card focus-search-card" data-id="{{ s.id }}">
     <div class="focus-search-head">
       <a href="/search/{{ s.id }}" class="focus-search-link">
         <div>
           <div class="focus-search-name">
             {{ s.query }}
-            {% if s.unseen %}<span class="pill new">{{ s.unseen }} neu</span>{% elif not s.active %}<span class="pill">pausiert</span>{% endif %}
+            {% if not s.active %}<span class="pill">pausiert</span>{% endif %}
           </div>
           <div class="muted small tnum">
             ab <b>{{ price(hd.used.pay, 'CHF') if hd.used else '–' }}</b>
@@ -175,6 +184,11 @@
         </div>
         <span class="btn small outlined">Öffnen ›</span>
       </a>
+      {% if s.unseen %}
+      <button type="button" class="pill new mark-seen-pill" data-seen-ids="{{ s.id }}" data-seen-label="{{ s.query }}" title="Als gesehen markieren">
+        <span class="seen-txt">{{ s.unseen }} neu</span><span class="seen-ic" aria-hidden="true">✓</span>
+      </button>
+      {% endif %}
     </div>
     <div class="lazy-offers" data-sid="{{ s.id }}" data-limit="{{ 3 if b.name else 4 }}">
       <p class="muted small" style="margin:8px 0 0">Lädt Top-Angebote …</p>
@@ -188,11 +202,11 @@
 <dialog id="grp-dlg" class="sheet">
   <form id="grp-form">
     <h3 id="grp-title">Neue Gruppe</h3>
-    <input id="grp-name" placeholder="Name, z.B. Kitebar" autocomplete="off" enterkeyhint="done" maxlength="60">
+    <input id="grp-name" placeholder="Gruppenname" autocomplete="off" enterkeyhint="done" maxlength="60">
     <p class="muted small">Welche Suchen gehören dazu? Du kaufst nur eines davon.</p>
     <div class="grp-list">
       {% for s, v in rows %}
-      <label><input type="checkbox" value="{{ s.id }}" data-group="{{ s.group_name or '' }}"><span>{{ s.query }}</span>{% if s.group_name %}<small>{{ s.group_name }}</small>{% endif %}</label>
+      <label><span>{{ s.query }}</span>{% if s.group_name %}<small>{{ s.group_name }}</small>{% endif %}<span class="toggle-sw mini"><input type="checkbox" value="{{ s.id }}" data-group="{{ s.group_name or '' }}"><i></i></span></label>
       {% endfor %}
     </div>
     <p class="warn small" id="grp-msg" hidden></p>
@@ -260,14 +274,92 @@
   const orderBtn = document.getElementById('order-toggle');
   if (orderBtn) orderBtn.addEventListener('click', () => selectTab('all'), true);
 
-  // Alle als gesehen markieren
-  const seenBtn = document.getElementById('mark-all-seen');
-  if (seenBtn) seenBtn.addEventListener('click', async () => {
-    await fetch('/overview/mark-seen', {method: 'POST', headers: {'X-Requested-With': '1'}});
-    document.querySelectorAll('.icon-dot, #all-unseen-pill, .ov .pill.new, .focus-panel .pill.new').forEach(el => el.remove());
-    seenBtn.remove();
-    if (window.fundusToast) window.fundusToast('Alle als gesehen markiert');
+  // Einzelne Suche, Gruppe oder alle als gesehen markieren
+  function refreshUnseenUI() {
+    const unseenMap = {};
+    let total = 0;
+    document.querySelectorAll('.ov-compact-item[data-id]').forEach(row => {
+      const cnt = parseInt(row.dataset.unseen || '0', 10) || 0;
+      unseenMap[row.dataset.id] = cnt;
+      total += cnt;
+    });
+
+    document.querySelectorAll('.ov-grp').forEach(grp => {
+      const sum = [...grp.querySelectorAll('.ov-compact-item[data-id]')]
+        .reduce((acc, r) => acc + (parseInt(r.dataset.unseen || '0', 10) || 0), 0);
+      const pill = grp.querySelector('.grp-seen-pill');
+      if (pill) {
+        if (sum > 0) pill.querySelector('.seen-txt').textContent = sum + ' neu';
+        else pill.remove();
+      }
+    });
+
+    panels.forEach(sec => {
+      const key = sec.dataset.panel;
+      if (key === 'all') return;
+      const sum = [...sec.querySelectorAll('.focus-search-card[data-id]')]
+        .reduce((acc, card) => acc + (unseenMap[card.dataset.id] || 0), 0);
+      const span = sec.querySelector(`[data-focus-unseen="${key}"]`);
+      if (span) {
+        if (sum > 0) { span.hidden = false; span.querySelector('b').textContent = sum + ' neu'; }
+        else span.hidden = true;
+      }
+      const btn = sec.querySelector('.mark-seen-btn');
+      if (btn) btn.hidden = sum === 0;
+      const iconPill = document.querySelector(`.icon-pill[data-tab="${key}"]`);
+      if (iconPill && sum === 0) iconPill.querySelector('.icon-dot')?.remove();
+    });
+
+    const allPill = document.getElementById('all-unseen-pill');
+    if (allPill) {
+      if (total > 0) allPill.textContent = total + ' neu';
+      else allPill.remove();
+    }
+    const allBtn = document.getElementById('mark-all-seen');
+    if (allBtn && total === 0) allBtn.remove();
+    const allIcon = document.querySelector('.icon-pill[data-tab="all"]');
+    if (allIcon && total === 0) allIcon.querySelector('.icon-dot')?.remove();
+  }
+
+  async function markSeen(ids, label) {
+    const cleanIds = (ids || []).map(Number).filter(n => n > 0);
+    await fetch('/overview/mark-seen', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': '1'},
+      body: JSON.stringify(cleanIds.length ? {ids: cleanIds} : {}),
+    });
+    const targets = cleanIds.length
+      ? cleanIds
+      : [...document.querySelectorAll('.ov-compact-item[data-id]')].map(r => +r.dataset.id);
+    targets.forEach(id => {
+      const row = document.querySelector(`.ov-compact-item[data-id="${id}"]`);
+      if (row) {
+        row.dataset.unseen = '0';
+        row.querySelector('.row-seen-pill')?.remove();
+      }
+      const card = document.querySelector(`.focus-search-card[data-id="${id}"]`);
+      if (card) {
+        card.querySelector('.mark-seen-pill')?.remove();
+        card.querySelectorAll('.lazy-offers .pill.new').forEach(el => el.remove());
+      }
+    });
+    refreshUnseenUI();
+    if (window.fundusToast) {
+      window.fundusToast(cleanIds.length && label ? `«${label}» als gesehen markiert` : 'Alle als gesehen markiert');
+    }
+  }
+
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('.mark-seen-pill, .mark-seen-btn');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const ids = (btn.dataset.seenIds || '').split(',').map(s => parseInt(s.trim(), 10)).filter(Boolean);
+    markSeen(ids, btn.dataset.seenLabel || '');
   });
+
+  const seenBtn = document.getElementById('mark-all-seen');
+  if (seenBtn) seenBtn.addEventListener('click', () => markSeen([], ''));
 
   // KI-Icon neu generieren
   document.querySelectorAll('.icon-regen').forEach(btn => {

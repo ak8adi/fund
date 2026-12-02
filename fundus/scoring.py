@@ -91,9 +91,8 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
         parts.append(f"Jahrgang {year}")
     if h.get("single_price"):
         parts.append("Einzelpreis aus Set geschätzt" if h.get("single_estimated") else "Einzelpreis aus Set")
-    if total / market < SCAM_RATIO:  # gleiche Schwelle und gleicher Preis (Endpreis) wie der K.-o. in views.ko_reason
-        score = min(score, 40)
-        parts.append("auffällig billig – Betrugsmuster prüfen")
+    if total / market < SCAM_RATIO:  # extrem günstig: nicht mehr deckeln, aber sichtbar auf Prüfung hinweisen
+        parts.append("sehr günstig – Seriosität prüfen")
     penalty = TRUST_PENALTY.get(h.get("trust_level"), 0)
     if penalty:
         score -= penalty

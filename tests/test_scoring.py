@@ -23,9 +23,9 @@ def test_older_model_year_lowers_score():
     assert _score({**h, "ai_year": 2019}, 100, FX, 2023)[0] < _score(h, 100, FX, 2023)[0]
 
 
-def test_scam_price_is_capped():
+def test_very_cheap_offer_warns_without_hiding():
     score, reason, _ = _score({"price": 20, "currency": "CHF"}, 100, FX)
-    assert score <= 40 and "Betrugsmuster" in reason
+    assert score >= 80 and "Seriosität prüfen" in reason
 
 
 def test_single_price_wins():

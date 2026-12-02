@@ -55,7 +55,8 @@ window.FundusViews = (function () {
     }
     function catches(o) {
       const c = [];
-      if (o.req === 'unklar') c.push('Anforderung unklar' + (o.req_note ? ': ' + o.req_note : ''));
+      if (o.cheap_risk) c.push('Sehr günstig – Seriosität prüfen');
+      if (o.req === 'unklar') c.push('KI-Filterung unklar' + (o.req_note ? ': ' + o.req_note : ''));
       if (o.cond === 'unbekannt') c.push('Zustand unbekannt');
       if (o.pickup) c.push('nur Abholung');
       if (o.route === 'import') c.push('Import');
@@ -121,7 +122,7 @@ window.FundusViews = (function () {
           ['Wert ÷ Preis', o => o.ratio ? '×' + o.ratio.toFixed(2) : o.bidding ? 'offen' : '–', o => o.ratio || 0],
           ['Zustand', o => o.cond, o => -COND.indexOf(o.cond)],
           ['Jahrgang', o => o.year || '–', o => o.year || 0],
-          ['Anforderung', o => o.req === 'ja' ? '✓ ' + (o.req_note || '') : o.req === 'unklar' ? '? ' + (o.req_note || 'unklar') : '–', o => o.req === 'ja' ? 1 : 0],
+          ['KI-Filterung', o => o.req === 'ja' ? '✓ ' + (o.req_note || '') : o.req === 'unklar' ? '? ' + (o.req_note || 'unklar') : '–', o => o.req === 'ja' ? 1 : 0],
           ['Lieferweg', o => o.delivery || '–', o => o.route === 'ch' ? 2 : o.route === 'pickup' ? 1 : 0],
           ['Ort', o => o.location || '–', null],
           ['Inseriert', o => age(o.age_h) || '–', o => -(o.age_h ?? 1e9)],
