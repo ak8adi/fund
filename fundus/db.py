@@ -222,6 +222,8 @@ def init_db() -> None:
             c.execute("ALTER TABLE listings ADD COLUMN checked_at TEXT")  # letzte Verfügbarkeitsprüfung
         if "ship_flag" not in l_cols:
             c.execute("ALTER TABLE listings ADD COLUMN ship_flag TEXT")  # Versand laut Plattform: ja/nein
+        if "platform_condition" not in l_cols:
+            c.execute("ALTER TABLE listings ADD COLUMN platform_condition TEXT")
         for col, typ in (("auction", "INTEGER"), ("bids", "INTEGER"), ("bid_price", "REAL"), ("ends_at", "TEXT"),
                          ("reserved", "INTEGER")):
             if col not in l_cols:  # Auktionen und Laufzeitende (Ricardo, eBay)
@@ -549,13 +551,14 @@ def upsert_listing(l: Listing, trust_level: str, trust_reasons: list[str]) -> No
         c.execute(
             """INSERT INTO listings (key, platform, external_id, title, url, price, first_price, currency, image,
                                      location, country, posted_at, source, seller, trust_level, trust_reasons,
-                                     description_full, first_seen, last_seen, auction, bids, bid_price, ends_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                     description_full, platform_condition, first_seen, last_seen, auction, bids, bid_price, ends_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(key) DO UPDATE SET
                    title=excluded.title, url=excluded.url, price=excluded.price, currency=excluded.currency,
                    image=COALESCE(excluded.image, listings.image), location=COALESCE(excluded.location, listings.location),
                    seller=excluded.seller, trust_level=excluded.trust_level, trust_reasons=excluded.trust_reasons,
                    description_full=COALESCE(excluded.description_full, listings.description_full),
+                   platform_condition=COALESCE(excluded.platform_condition, listings.platform_condition),
                    auction=COALESCE(excluded.auction, listings.auction), bids=COALESCE(excluded.bids, listings.bids),
                    bid_price=COALESCE(excluded.bid_price, listings.bid_price),
                    ends_at=COALESCE(excluded.ends_at, listings.ends_at),
@@ -564,7 +567,7 @@ def upsert_listing(l: Listing, trust_level: str, trust_reasons: list[str]) -> No
                 l.key, l.platform, l.external_id, l.title, l.url, l.price, l.price, l.currency, l.image,
                 l.location, l.country, l.posted_at.isoformat() if l.posted_at else None, l.source,
                 json.dumps(seller), trust_level, json.dumps(trust_reasons, ensure_ascii=False),
-                l.description_full, ts, ts, None if l.auction is None else int(l.auction), l.bids, l.bid_price,
+                l.description_full, l.condition, ts, ts, None if l.auction is None else int(l.auction), l.bids, l.bid_price,
                 l.ends_at.isoformat() if l.ends_at else None,
             ),
         )
@@ -673,6 +676,7 @@ def reset_hit_ai(search_id: int | None, key: str) -> None:
 REQ_FAILED = "Erfüllt deine Anforderung nicht"
 SCAM = "Betrugsverdacht"
 NO_SHIPPING = "Kein Versand (nur Abholung)"
+DEFECTIVE = "Defekt / beschädigt"
 
 
 def reset_search_ai(search_id: int) -> None:

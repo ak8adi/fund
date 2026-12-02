@@ -31,6 +31,7 @@ class Listing:
     source: str | None = None             # Unterquelle, z.B. "EBAY_DE"
     seller: Seller = field(default_factory=Seller)
     description_full: str | None = None
+    condition: str | None = None          # Zustand laut Plattform (z.B. Ricardo conditionKey)
     shipping: str | None = None           # Versand laut Plattform: "ja", "nein" oder None (keine Angabe)
     auction: bool | None = None           # Auktion (Ricardo, eBay); price ist dann der Sofortpreis, falls es einen gibt
     bids: int | None = None               # Anzahl Gebote

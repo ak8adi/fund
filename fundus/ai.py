@@ -55,7 +55,11 @@ FACTS_INSTRUCTION = """Antworte AUSSCHLIESSLICH mit gültigem JSON: ein Array mi
 - key: (string) der Inserat-Key
 - relevant: (boolean) ist es wirklich das gesuchte Produkt (nicht Zubehör, Ersatzteil, anderes Modell)?
 - reason: (string) ein Satz: warum (nicht) relevant, plus Auffälliges (Mängel, Set-Inhalt, Alter, Rechnung)
-- condition: einer von "neu", "neuwertig", "sehr gut", "gut", "gebraucht", "defekt", "unbekannt"
+- condition: einer von "neu", "neuwertig", "sehr gut", "gut", "gebraucht", "defekt", "unbekannt".
+  WICHTIG: Setze zwingend "defekt" bei jedem Funktionsdefekt, Display-/Bildschirmschaden, Glasbruch, Streifen,
+  Wasserschaden, Tastatur-/Akku-Defekt, iCloud-/MDM-/BIOS-Sperre, «Bastler», «Ersatzteilspender» oder «ungeprüft».
+  Wenn description leer ist, schätze condition NIEMALS optimistisch als "gut" oder "sehr gut", ausser der Titel oder
+  platform_condition belegt es klar – sonst bleibt condition "unbekannt".
 - shipping: "ja" (Versand angeboten), "nein" (nur Abholung) oder "unbekannt"
 - shipping_cost: (number oder null) Versandkosten, nur wenn im Inserat genannt, in der Währung des Inserats
 - year: (integer oder null) Modelljahr bzw. Kaufjahr, nur wenn im Inserat genannt
@@ -190,6 +194,11 @@ def _store_facts(search: dict, r: dict) -> bool:
         # Ausblenden statt nur abwerten: bei Sortierung nach Preis stünde es sonst trotzdem zuoberst
         relevant, reason = False, f"{db.SCAM} – {reason}" if reason else db.SCAM
     condition = r.get("condition") if r.get("condition") in CONDITIONS else "unbekannt"
+    if condition == "unbekannt" and listing.get("platform_condition") in CONDITIONS:
+        condition = listing["platform_condition"]
+    if relevant and (condition == "defekt" or scoring.is_defective({**listing, "ai_condition": condition, "ai_reason": reason}, search)):
+        relevant = False
+        reason = f"{db.DEFECTIVE} – {reason}" if reason else db.DEFECTIVE
     shipping = r.get("shipping") if r.get("shipping") in ("ja", "nein", "unbekannt") else "unbekannt"
     shipping = listing.get("ship_flag") or shipping  # Angabe der Plattform schlägt die Schätzung aus dem Text
     if relevant and shipping == "nein" and area.rejects_pickup(search):
@@ -310,6 +319,7 @@ def evaluate_listings(search_id: int) -> int:
         "key": h["key"],
         "title": h["title"],
         "price": price_text(h),
+        "platform_condition": h.get("platform_condition"),
         "description": (h.get("description_full") or "")[:1800],
         "seller_chat": (h.get("seller_chat") or "")[:1000],
     } for h in to_evaluate]
@@ -453,6 +463,10 @@ def _store_image_result(search: dict, h: dict, r: dict, prompt: str) -> None:
     if year is not None and not 1980 <= year <= datetime.now().year + 1:
         year = h.get("ai_year")
     condition = r.get("condition") if r.get("condition") in CONDITIONS[:-1] else h.get("ai_condition")
+    if relevant and (condition == "defekt" or scoring.is_defective({**h, "ai_condition": condition, "ai_reason": reason, "img_note": finding}, search)):
+        relevant = False
+        detail = finding or reason
+        reason = f"{db.DEFECTIVE} – {detail}" if detail else db.DEFECTIVE
     db.set_hit_image_result(search["id"], h["key"], prompt, finding, relevant, reason, condition, year, req, req_note)
 
 

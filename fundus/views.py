@@ -73,6 +73,8 @@ def ko_reason(h: dict, pay: float | None = None, reference: float | None = None,
         return where
     if _unseen(h, last_run):
         return "nicht mehr in den Suchergebnissen"
+    if scoring.is_defective(h, search):
+        return "defekt / beschädigt"
     if h.get("ai_req") == "nein":
         return "Anforderung nicht erfüllt"
     if h.get("trust_level") == "warn":
@@ -101,7 +103,7 @@ def pareto(offers: list[dict]) -> None:
     """Markiert front=True bei allen nicht dominierten Angeboten (ohne K.-o., ohne laufende Auktionen – deren
     Preis steht nicht fest). Sehr günstige Spezialangebote (cheap_risk) bekommen eine eigene Front, damit sie
     weder ausgeschlossen werden noch reguläre Top-Angebote komplett verdrängen."""
-    pool = [o for o in offers if not o["ko"] and o["value"] is not None and not o.get("bidding")]
+    pool = [o for o in offers if not o["ko"] and o["value"] is not None and not o.get("bidding") and not o.get("unverified")]
     _mark_front([o for o in pool if not o.get("cheap_risk")])
     _mark_front([o for o in pool if o.get("cheap_risk")])
 
@@ -375,6 +377,7 @@ def _build(search_id: int) -> dict:
             "reserved": bool(h.get("reserved")), "trust": h.get("trust_level"),
             "drop": bool(h.get("first_price") and h.get("price") and h["price"] < h["first_price"]),
             "reason": h.get("score_reason"), "ko": ko_reason(h, pay, reference, search.get("last_run_at"), search, region), "front": False,
+            "unverified": scoring.unverified_description(h),
             "cheap_risk": bool(pay and reference and pay < scoring.SCAM_RATIO * reference and not open_bid),
             "favorite": bool(h.get("favorite")),
             "set_items": h.get("ai_set_items"),

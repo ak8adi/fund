@@ -408,6 +408,40 @@ def listing_images(page: str, platform: str, external_id: str, limit: int = 4) -
     return urls[:limit]
 
 
+_CONDITION_MAP = {
+    "defective": "defekt",
+    "broken": "defekt",
+    "for_parts": "defekt",
+    "damaged": "defekt",
+    "defekt": "defekt",
+    "defect": "defekt",
+    "not_working": "defekt",
+    "acceptable": "gebraucht",
+    "fair": "gebraucht",
+    "heavily_used": "gebraucht",
+    "used": "gebraucht",
+    "gebraucht": "gebraucht",
+    "good": "gut",
+    "gut": "gut",
+    "very_good": "sehr gut",
+    "sehr_gut": "sehr gut",
+    "like_new": "neuwertig",
+    "new_opened": "neuwertig",
+    "mint": "neuwertig",
+    "neuwertig": "neuwertig",
+    "new": "neu",
+    "brand_new": "neu",
+    "neu": "neu",
+}
+
+
+def _normalize_condition(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    key = val.strip().lower().replace("-", "_").replace(" ", "_")
+    return _CONDITION_MAP.get(key)
+
+
 def _to_listing(d: dict, platform: str, base_url: str, url_builder) -> Listing | None:
     raw_id = _first(d, ID_KEYS) or _id_from_url(d)
     title = str(_first(d, TITLE_KEYS)).strip()
@@ -446,6 +480,7 @@ def _to_listing(d: dict, platform: str, base_url: str, url_builder) -> Listing |
         location=location,
         posted_at=parse_date(_first(d, DATE_KEYS)),
         seller=parse_seller(d),
+        condition=_normalize_condition(d.get("conditionKey") or d.get("condition")),
         auction=auction,
         bids=d.get("bidsCount") if auction and isinstance(d.get("bidsCount"), int) else None,
         bid_price=bid_price,

@@ -31,6 +31,50 @@ YEARLY_LOSS = 0.10    # Wertverlust pro Modelljahr Unterschied zum mittleren Jah
 SLOPE = 40            # Punkte pro Verdoppelung des Preis-Leistungs-Verhältnisses
 USED_SHARE = 0.6     # ohne Vergleichspreise: Marktpreis ≈ 60 % des Neupreises
 
+_WANT_DEFECT_RE = re.compile(r"\b(defekt|bastler|ersatzteil|reparatur)", re.I)
+_DEFECT_RE = re.compile(
+    r"(?<!\bkein )(?<!\bkeine )(?<!\bkeinen )(?<!\bnicht )(?<!\bohne )(?<!\bnie )(?<!\bno )(?<!\bfrei von )"
+    r"\b(defekt\w*|teildefekt\w*|kaputt\w*|bastler\w*|ersatzteil\w*|displaybruch|displayschaden|"
+    r"bildschirmschaden|glasbruch|wasserschaden|flüssigkeitsschaden|aktivierungssperre|"
+    r"icloud[- ]?sperre|mdm[- ]?(?:lock|sperre)|bios[- ]?passwort|non funzionante|per ricambi|"
+    r"for parts|cracked screen|not working|funktioniert nicht|startet nicht|geht nicht an|"
+    r"(?:bildschirm|display)(?:\s+ist)?\s+(?:defekt|kaputt|gebrochen|gerissen|schwarz)|"
+    r"(?:tastatur|akku)(?:\s+ist)?\s+defekt|streifen im (?:display|bildschirm))\b",
+    re.I,
+)
+
+
+def wants_defective(search: dict | None) -> bool:
+    if not search:
+        return False
+    text = f"{search.get('query') or ''} {search.get('requirements') or ''}"
+    return bool(_WANT_DEFECT_RE.search(text))
+
+
+def is_defective(h: dict, search: dict | None = None) -> bool:
+    """True, wenn das Inserat defekt/beschädigt ist (ausser der Nutzer sucht ausdrücklich danach)."""
+    if wants_defective(search):
+        return False
+    if h.get("ai_condition") == "defekt" or h.get("platform_condition") == "defekt":
+        return True
+    blob = " ".join(
+        str(h.get(k) or "")
+        for k in ("title", "description_full", "seller_chat", "ai_reason", "img_note")
+    )
+    return bool(blob.strip() and _DEFECT_RE.search(blob))
+
+
+def unverified_description(h: dict) -> bool:
+    """Ricardo-Inserate ohne Beschreibung/Chat, deren Zustand oder Anforderungen nicht gesichert sind."""
+    if h.get("platform") != "ricardo":
+        return False
+    if (h.get("description_full") or "").strip() or (h.get("seller_chat") or "").strip():
+        return False
+    return (
+        (h.get("ai_condition") or "unbekannt") in ("", "unbekannt", "gebraucht")
+        or h.get("ai_req") == "unklar"
+    )
+
 
 def effective_price_chf(h: dict, fx: dict) -> float | None:
     """Einzelpreis aus Set-Inseraten hat Vorrang vor dem Inseratpreis."""
@@ -66,7 +110,8 @@ def fair_value(h: dict, market: float, typical_year: float | None = None, new_pr
 
 def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = None,
               delivery: dict | None = None, new_price: float | None = None,
-              plan: deliv.Plan | None = None, market_estimated: bool = False) -> tuple[int, str, float]:
+              plan: deliv.Plan | None = None, market_estimated: bool = False,
+              search: dict | None = None) -> tuple[int, str, float]:
     """(Score 0–100, Begründung, Endpreis CHF) für einen relevanten Treffer mit Preis."""
     price = effective_price_chf(h, fx)
     plan = plan or deliv.plan(h, fx, delivery or {})
@@ -91,6 +136,12 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
         parts.append(f"Jahrgang {year}")
     if h.get("single_price"):
         parts.append("Einzelpreis aus Set geschätzt" if h.get("single_estimated") else "Einzelpreis aus Set")
+    if is_defective(h, search):
+        score = 0
+        parts.append("defekt – ausgeschlossen")
+    elif unverified_description(h):
+        score = min(score, 59)
+        parts.append("Beschreibung nicht prüfbar – Zustand/Mängel im Inserat prüfen")
     if total / market < SCAM_RATIO:  # extrem günstig: nicht mehr deckeln, aber sichtbar auf Prüfung hinweisen
         parts.append("sehr günstig – Seriosität prüfen")
     penalty = TRUST_PENALTY.get(h.get("trust_level"), 0)
@@ -106,7 +157,7 @@ def market_price(hits: list[dict], fx: dict) -> float | None:
     ihr Gebot ist ein Zwischenstand (meist weit unter dem Endpreis) und zöge den Marktpreis nach unten."""
     prices = [p for p in (effective_price_chf(h, fx) for h in hits
                           if h.get("ai_relevant") == 1 and not h.get("_dup") and not h.get("single_estimated")
-                          and not bidding(h)) if p]
+                          and not bidding(h) and not is_defective(h)) if p]
     return statistics.median(prices) if len(prices) >= MIN_PRICES else None
 
 
@@ -158,10 +209,13 @@ def rescore_search(search_id: int) -> float | None:
     hits = db.hits_for_search(search_id, limit=5000)
     search = db.get_search(search_id) or {}
     for h in hits:  # Vorfilter gilt auch für Bestand: nach einer Regeländerung stünde sonst Altes weiter als passend da
-        if h.get("ai_relevant") == 1 and h.get("ai_reason") != "Manuell eingeblendet" \
-                and not matches_search(search, h.get("title") or ""):
-            db.set_hit_relevant(search_id, h["key"], False, "Suchwörter fehlen im Titel")
-            h["ai_relevant"] = 0
+        if h.get("ai_relevant") == 1 and h.get("ai_reason") != "Manuell eingeblendet":
+            if not matches_search(search, h.get("title") or ""):
+                db.set_hit_relevant(search_id, h["key"], False, "Suchwörter fehlen im Titel")
+                h["ai_relevant"] = 0
+            elif is_defective(h, search):
+                db.set_hit_relevant(search_id, h["key"], False, db.DEFECTIVE)
+                h["ai_relevant"] = 0
     mark_duplicates(hits)
     market = market_price(hits, fx)
     year = typical_year(hits)
@@ -194,7 +248,7 @@ def rescore_search(search_id: int) -> float | None:
         elif reference is None:
             rows.append((None, None, "Noch zu wenig Vergleichspreise für einen Marktpreis", p.total, label, h["key"]))
         else:
-            score, reason, total = score_hit(h, reference, fx, year, dcfg, new_price, p, market is None)
+            score, reason, total = score_hit(h, reference, fx, year, dcfg, new_price, p, market is None, search=search)
             rows.append((score, tier_for(score), reason, total, label, h["key"]))
     db.set_scores(search_id, market, rows)
     if deliv.pending():  # neue Abholorte: Fahrzeiten nachschlagen, danach neu rechnen

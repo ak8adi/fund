@@ -167,6 +167,15 @@ def check(now: datetime | None = None) -> int:
             if why := (views.ko_reason(hb, plan.total, reference, None, search, region) or scoring.out_of_range(hb, search, fx)):
                 db.set_auction_alert(sid, key, f"kein Alarm: {why}")
                 continue
+            if scoring.is_defective(hb, search):
+                db.set_auction_alert(sid, key, "kein Alarm: defekt")
+                continue
+            if scoring.unverified_description(hb):
+                db.set_auction_alert(sid, key, "kein Alarm: Beschreibung nicht prüfbar")
+                continue
+            if db.effective_requirements(search) and hb.get("ai_req") == "unklar":
+                db.set_auction_alert(sid, key, "kein Alarm: Anforderungen unklar")
+                continue
             value, limit = scoring.auction_limit(hb, plan, reference, fx, year, search.get("new_price"))
             if plan.total >= value:
                 db.set_auction_alert(sid, key, "kein Alarm: Gebot schon über dem Wert")
@@ -174,6 +183,8 @@ def check(now: datetime | None = None) -> int:
             title, body, url = _message(cfg, search, hb, plan, value, limit, key in stale, now)
             if buy_now(h):
                 body += f"\nSofortkauf {_money(price_in_chf(h['price'], h.get('currency') or 'CHF', fx) or h['price'])}"
+            if h.get("platform") == "ricardo" and not (h.get("description_full") or "").strip():
+                body += "\n⚠️ Ricardo-Beschreibung nicht prüfbar – Mängel im Inserat prüfen"
             db.set_auction_alert(sid, key, f"gemeldet: Gebot {hb['price']:g}, Wert {value:.0f}, Grenze {limit:.0f}")
             if key not in alerts or limit < alerts[key][0]:
                 alerts[key] = (limit, sid, title, body, url, h["url"], _ends(h).isoformat())

@@ -163,8 +163,23 @@ def notify_top_hits(search_id: int) -> list[str]:
     rates = fx_rates.rates(cfg)
     reference = search.get("market_price") or (search["new_price"] * scoring.USED_SHARE if search.get("new_price") else None)
     region = area.for_search(search)
-    hits = [h for h in db.pending_top_hits(search_id, int(cfg["ntfy"].get("notify_min_score", 65)))  # keine Lockangebote,
-            if not views.ko_reason(h, scoring.pay_price_chf(h, rates), reference, None, search, region)]  # nur im Gebiet
+    has_req = bool(db.effective_requirements(search))
+    raw_hits = db.pending_top_hits(search_id, int(cfg["ntfy"].get("notify_min_score", 65)))
+    hits = []
+    blocked_keys = []
+    for h in raw_hits:
+        blocked = (
+            views.ko_reason(h, scoring.pay_price_chf(h, rates), reference, None, search, region)
+            or scoring.is_defective(h, search)
+            or scoring.unverified_description(h)
+            or (has_req and h.get("ai_req") == "unklar")
+        )
+        if blocked:
+            blocked_keys.append(h["key"])
+        else:
+            hits.append(h)
+    if blocked_keys:
+        db.mark_notified(search_id, blocked_keys)
     for h in hits:
         h["trust_label"] = LEVELS.get(h.get("trust_level"), "")
     if not hits:
