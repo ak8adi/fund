@@ -348,7 +348,7 @@ def _build(search_id: int) -> dict:
         limit = bid_pay = None
         # Stand beim aktuellen Gebot – auch neben einem Sofortkauf. Sets nicht: das Gebot gilt dem ganzen Set,
         # der Vergleichswert nur dem gesuchten Teil.
-        if h.get("auction") and h.get("bid_price") and not h.get("single_price"):
+        if ((h.get("auction") and h.get("bid_price")) or open_bid) and not h.get("single_price"):
             hb = as_bid(h)
             if p := deliv.plan(hb, fx, dcfg, search.get("product_size"), search.get("product_weight")):
                 bid_pay = round(p.total)
@@ -356,6 +356,7 @@ def _build(search_id: int) -> dict:
                     limit = round(scoring.auction_limit(hb, p, reference, fx, year, new_price)[1])
         label = h.get("delivery") or ""
         p = deliv.plan(h, fx, dcfg, search.get("product_size"), search.get("product_weight"))
+        bid_amt = h.get("bid_price") if h.get("bid_price") is not None else (h.get("price") if open_bid else None)
         offers.append({
             "key": h["key"], "title": h["title"], "platform": h["platform"],
             "img": image_url(h.get("image"), large=True), "thumb": image_url(h.get("image"), large=False),
@@ -366,14 +367,14 @@ def _build(search_id: int) -> dict:
             # noch unter dem Wert. bidding = reine Auktion: dann ist auch pay nur dieser Zwischenstand. Mit Sofortkauf
             # ist pay der Sofortpreis, das Inserat steht in der normalen Rangliste UND im Auktions-Bereich.
             "bidding": open_bid, "bid_pay": bid_pay, "limit": limit, "under": bool(bid_pay and value and bid_pay < value),
-            "buy_now": bool(buy_now(h)), "bid": h.get("bid_price"),
-            "bid_chf": round(scoring.price_in_chf(h.get("bid_price"), h.get("currency") or "CHF", fx) or 0) if bid_pay else None,
+            "buy_now": bool(buy_now(h)), "bid": bid_amt,
+            "bid_chf": round(scoring.price_in_chf(bid_amt, h.get("currency") or "CHF", fx) or 0) if bid_pay else None,
             "score": h.get("ai_score"), "tier": h.get("ai_tier"), "cond": h.get("ai_condition") or "unbekannt",
             "year": h.get("ai_year"), "req": h.get("ai_req"), "req_note": h.get("ai_req_note"),
             "delivery": label, "pickup": label.startswith("Abholung"),
             "route": "pickup" if label.startswith("Abholung") else "import" if "Paket4you" in label else "ch",
             "age_h": round((now - when).total_seconds() / 3600, 1) if when else None,
-            "auction": bool(h.get("auction")), "bids": h.get("bids"), "ends_at": h.get("ends_at"),
+            "auction": bool(h.get("auction") or open_bid), "bids": h.get("bids"), "ends_at": h.get("ends_at"),
             "reserved": bool(h.get("reserved")), "trust": h.get("trust_level"),
             "drop": bool(h.get("first_price") and h.get("price") and h["price"] < h["first_price"]),
             "reason": h.get("score_reason"), "ko": ko_reason(h, pay, reference, search.get("last_run_at"), search, region), "front": False,

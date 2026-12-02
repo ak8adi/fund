@@ -38,6 +38,7 @@ _DEFECT_RE = re.compile(
     r"bildschirmschaden|glasbruch|wasserschaden|flüssigkeitsschaden|aktivierungssperre|"
     r"icloud[- ]?sperre|mdm[- ]?(?:lock|sperre)|bios[- ]?passwort|non funzionante|per ricambi|"
     r"for parts|cracked screen|not working|funktioniert nicht|startet nicht|geht nicht an|"
+    r"fuktskad\w*|vattenskad\w*|trasig\w*|defekt skärm|spricka i skärmen|"
     r"(?:bildschirm|display)(?:\s+ist)?\s+(?:defekt|kaputt|gebrochen|gerissen|schwarz)|"
     r"(?:tastatur|akku)(?:\s+ist)?\s+defekt|streifen im (?:display|bildschirm))\b",
     re.I,

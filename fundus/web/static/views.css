@@ -709,3 +709,23 @@ body.ordering .icon-rail { opacity: .45; pointer-events: none; }
 .discover-grid .card2 .fav-btn { top: 8px; right: 40px; background: rgba(0,0,0,.45); color: #fff; }
 .discover-grid .card2 .fav-btn.on { background: var(--warn); }
 .discover-grid .card2 .x { top: 8px; right: 8px; background: rgba(0,0,0,.45); color: #fff; }
+.auction-tag, .auction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #8a5600;
+  background: rgba(224, 168, 54, .18);
+  border: 1px solid rgba(224, 168, 54, .34);
+  width: fit-content;
+}
+.auction-tag.mini { font-size: 10.5px; padding: 1px 6px; vertical-align: 1px; margin-left: 4px; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .auction-tag,
+  :root:not([data-theme="light"]) .auction-pill { color: #f6c967; background: rgba(224, 168, 54, .16); }
+}
+html[data-theme="dark"] .auction-tag,
+html[data-theme="dark"] .auction-pill { color: #f6c967; background: rgba(224, 168, 54, .16); }

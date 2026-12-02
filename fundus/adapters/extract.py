@@ -278,16 +278,32 @@ RESERVED_RE = re.compile(r'"(?:isReserved|reserved)"\s*:\s*true|class="[^"]*\b(?
                          r'|class="pvap-reserved-title"[^>]*>\s*Reserviert', re.I)
 # Kleinanzeigen mobil: <div class="badge-unavailable"><i class="icon … icon-reserved-flag-…"></i> Reserviert </div>
 UNAVAILABLE_RE = re.compile(r'class="badge-unavailable"[^>]*>(.{0,300}?)</div>', re.S)
-GONE_WORDS = re.compile(r"Gelöscht|Verkauft|nicht mehr verfügbar|abgelaufen|deaktiviert", re.I)
+# Blocket: <div class="badge--negative font-bold mb-16">Inaktiv</div> bzw. <div class="badge--warning ...">Såld</div>
+BLOCKET_BADGE_RE = re.compile(
+    r'class="[^"]*\bbadge--(?:negative|warning|neutral)\b[^"]*"[^>]*>\s*([^<]{1,80}?)\s*</(?:div|span)>',
+    re.I,
+)
+SCHEMA_GONE_RE = re.compile(
+    r'"availability"\s*:\s*"https?://schema\.org/(?:SoldOut|OutOfStock|Discontinued)"',
+    re.I,
+)
+GONE_WORDS = re.compile(
+    r"Gelöscht|Verkauft|nicht mehr verfügbar|abgelaufen|deaktiviert|"
+    r"\bInaktiv\b|\bSåld\b|\bAvslutad\b|\bBorttagen\b|\bEj aktiv\b|\bUtgången\b",
+    re.I,
+)
+RESERVED_WORDS = re.compile(r"\breserved\b|\bReserviert\b|\bReserverad\b", re.I)
 
 
 def status_from_page(page: str) -> str | None:
-    """«reserved», «gone» (gelöscht/verkauft, Seite aber noch erreichbar) oder None (verfügbar)."""
-    for badge in UNAVAILABLE_RE.findall(page):
-        if "reserved" in badge or "Reserviert" in badge:
+    """«reserved», «gone» (gelöscht/verkauft/inaktiv, Seite aber noch erreichbar) oder None (verfügbar)."""
+    for badge in UNAVAILABLE_RE.findall(page) + BLOCKET_BADGE_RE.findall(page):
+        if RESERVED_WORDS.search(badge):
             return "reserved"
         if GONE_WORDS.search(badge) or "trash" in badge:
             return "gone"
+    if SCHEMA_GONE_RE.search(page):
+        return "gone"
     return "reserved" if RESERVED_RE.search(page) else None
 
 

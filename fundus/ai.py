@@ -12,7 +12,7 @@ from . import area, db
 from .config import get_config
 from .adapters import all_adapters, adapter_for_source
 from .adapters.base import GoneError, fetch_html, proxy
-from .adapters.extract import extract_description_from_page, listing_images, shipping_from_page
+from .adapters.extract import extract_description_from_page, listing_images, shipping_from_page, status_from_page
 from . import scoring
 from .matching import excluded, matches_search
 from .notify import image_url, notify_top_hits
@@ -305,6 +305,10 @@ def evaluate_listings(search_id: int) -> int:
             time.sleep(random.uniform(1, 2))
             adapter = adapter_for_source(adapters, h["platform"])
             page = fetch_html(h["url"], adapter.platform_cfg().get("fetcher", "http"))
+            if status_from_page(page) == "gone":
+                db.mark_listing_gone(h["key"])
+                h["_gone"] = True
+                continue
             desc = extract_description_from_page(page, h["platform"])
             if desc:
                 db.update_listing_description(h["key"], desc)
@@ -312,8 +316,15 @@ def evaluate_listings(search_id: int) -> int:
             apply_platform_shipping(h["key"], shipping_from_page(page, h["platform"]), rescore=False)
         except GoneError:
             db.mark_listing_gone(h["key"])
+            h["_gone"] = True
         except Exception as exc:
             log.warning("Konnte Beschreibung für %s nicht laden: %s", h["url"], exc)
+
+    to_evaluate = [h for h in to_evaluate if not h.get("_gone")]
+    if not to_evaluate:
+        if done:
+            scoring.rescore_search(search_id)
+        return done
 
     items = [{
         "key": h["key"],

@@ -46,10 +46,30 @@ def buy_now(h: dict) -> float | None:
     return None
 
 
+_EXT_AUCTION_RE = re.compile(
+    r"\b(via auktion|nätauktion|sälj(?:s|es) på auktion|auktioneras|auktionsavslut|"
+    r"delta i budgivning\w*|aktuellt högsta bud|ps auction|vaxxa\.se|budi\.se|"
+    r"klaravik\.se|auktiona\.se|kvd\.se|sajab\.se|tradera\.com|"
+    r"auf auktion|wird versteigert|startgebot|mindestgebot)\b",
+    re.I,
+)
+
+
+def is_external_auction(h: dict) -> bool:
+    """Externe Auktions-Inserate (z.B. vaxxa.se / budi.se / PS Auction auf Blocket),
+    deren Preis nur ein Start-/Zwischengebot und kein Festpreis ist."""
+    blob = f"{h.get('title') or ''} {h.get('description_full') or ''}"
+    return bool(blob.strip() and _EXT_AUCTION_RE.search(blob))
+
+
+def is_auction(h: dict) -> bool:
+    return bool(h.get("auction")) or is_external_auction(h)
+
+
 def bidding(h: dict) -> bool:
     """Reine Auktion ohne Sofortkauf: der Preis steht erst am Ende fest. Das aktuelle Gebot ist kein Angebotspreis –
     solche Inserate zählen nicht für Marktpreis, «gebraucht ab» und Bestenliste, sondern stehen im Auktions-Bereich."""
-    return bool(h.get("auction")) and buy_now(h) is None
+    return (bool(h.get("auction")) and buy_now(h) is None) or (not h.get("auction") and is_external_auction(h))
 
 
 def as_bid(h: dict) -> dict:

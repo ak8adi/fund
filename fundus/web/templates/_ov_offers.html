@@ -1,6 +1,7 @@
 {% set front = offers | selectattr('front') | list %}
 {% set more = offers | rejectattr('front') | rejectattr('ko') | rejectattr('bidding') | list %}
-{% set bids = offers | selectattr('bidding') | rejectattr('ko') | selectattr('under') | sort(attribute='ends_at') | list %}
+{% set _cand = offers | selectattr('bidding') | rejectattr('ko') | selectattr('under') | list %}
+{% set bids = (_cand | selectattr('ends_at') | list | sort(attribute='ends_at')) + (_cand | rejectattr('ends_at') | list) %}
 {% set strip = (front | sort(attribute='new', reverse=true) | list)[:3] + more[:[0, 3 - front | length] | max] + bids[:1] %}
 {% if strip %}
 <div class="ov-offers-grid">
@@ -11,7 +12,7 @@
       <div class="ov-offer-top">
         <span class="p tnum">{% if o.bidding %}<small>Gebot</small> {{ price(o.bid_chf, 'CHF') }}{% else %}{{ price(o.pay, 'CHF') }}{% endif %}</span>
         {% if o.new %}<span class="pill new">neu</span>{% endif %}
-        {% if o.bidding %}<span class="pill">🔨 {{ o.ends_at | left }}</span>{% endif %}
+        {% if o.bidding %}<span class="pill auction-pill">🔨 Auktion{% if o.ends_at %} · {{ o.ends_at | left }}{% endif %}</span>{% elif o.auction %}<span class="pill auction-pill">🔨 Auktion + Sofortkauf</span>{% endif %}
       </div>
       <div class="t">{{ o.title }}</div>
       <div class="m">{{ o.cond if o.cond != 'unbekannt' else '' }}{% if o.cond != 'unbekannt' and o.location %} · {% endif %}{{ o.location or '' }}{% if o.location or o.cond != 'unbekannt' %} · {% endif %}{{ o.platform | capitalize }}</div>

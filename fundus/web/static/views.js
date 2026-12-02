@@ -68,15 +68,22 @@ window.FundusViews = (function () {
 
     const favs = O.filter(o => o.favorite && !o.ko);
     function cardHtml(o, showWhy) {
+      const auctionBadge = o.bidding
+        ? '<span class="auction-tag">🔨 Auktion · Preis offen</span>'
+        : (o.auction ? '<span class="auction-tag">🔨 Auktion + Sofortkauf</span>' : '');
       const extras = [
+        auctionBadge,
         o.set_items ? `<span class="bundle-tag" title="${esc(o.set_items)}">📦 Bundle: ${esc(o.set_items)}</span>` : '',
         o.img_note && o.img_note !== 'keine Fotos ladbar' && !o.img_note.includes('nicht erkennbar')
           ? `<span class="img-note-tag">📷 ${esc(o.img_note)}</span>` : '',
       ].filter(Boolean).join('');
+      const priceLine = o.bidding
+        ? `🔨 Gebot ${chf(o.bid_chf || o.pay)}`
+        : `${chf(o.pay)}${o.breakdown ? `<small class="bd">(${esc(o.breakdown)})</small>` : ''}`;
       return `
         <div class="card2${o.favorite ? ' is-fav' : ''}">
           <a href="${go(o)}" target="_blank" rel="noopener">${img(o, true)}
-            <div class="b"><span class="p">${chf(o.pay)}${o.breakdown ? `<small class="bd">(${esc(o.breakdown)})</small>` : ''}</span>
+            <div class="b"><span class="p">${priceLine}</span>
               <span>${esc(o.title)}</span>
               ${showWhy ? `<span class="why">✓ ${esc(whyFront(o))}</span>` : ''}
               ${extras}
@@ -136,7 +143,7 @@ window.FundusViews = (function () {
       bindCardActions($('vw-cards'));
     }
     if ($('vw-rows')) $('vw-rows').innerHTML = rest.length ? '<h2 style="margin:18px 0 4px">Knapp dahinter</h2>' + rest.slice(0, 6).map(o => `
-      <a class="row" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b>${chf(o.pay)}</b><span>${esc(o.title)}</span>` +
+      <a class="row" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b>${chf(o.pay)}</b><span>${esc(o.title)}${o.auction ? ' <span class="auction-tag mini">🔨 Auktion</span>' : ''}</span>` +
       `<span class="muted c4">${esc(o.cond)}${o.year ? ' · ' + o.year : ''}</span><span class="muted c5">${age(o.age_h)}</span></a>`).join('') : '';
     if ($('vw-auctions')) {
       const cheapest = O.filter(o => !o.ko && !o.bidding).sort((a, b) => a.pay - b.pay)[0];
@@ -145,10 +152,10 @@ window.FundusViews = (function () {
       $('vw-auctions').innerHTML = bids.length ? `<h2 style="margin:18px 0 2px" title="Das Gebot ist ein Zwischenstand, kein Preis. Eine Stunde vor Ablauf prüft fundus nochmals und meldet sich, wenn es sich noch lohnt.">Auktionen <span class="muted small">· ${bids.length}${context ? ' · ' + esc(context) : ''}</span></h2>` +
         bids.map(o => `
         <a class="row auc${o.under ? ' under' : ''}" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b title="aktuelles Gebot">${chf(o.bid_chf)}</b>` +
-        `<span>${esc(o.title)}<br><span class="muted">🔨 <b>${esc(left(o.ends_at))}</b> · beim Gebot ${chf(o.bid_pay)} bis zu dir · ${o.bidding ? '' : 'Sofortkauf ' + chf(o.pay) + ' · '}${o.bids != null ? o.bids + (o.bids === 1 ? ' Gebot' : ' Gebote') + ' · ' : ''}${esc(o.cond)}${o.year ? ' · ' + o.year : ''} · ${esc(o.platform)}` +
+        `<span>${esc(o.title)}<br><span class="muted">🔨 <b>${o.ends_at ? esc(left(o.ends_at)) : 'Externe Auktion'}</b> · beim Gebot ${chf(o.bid_pay)} bis zu dir · ${o.bidding ? '' : 'Sofortkauf ' + chf(o.pay) + ' · '}${o.bids != null ? o.bids + (o.bids === 1 ? ' Gebot' : ' Gebote') + ' · ' : ''}${esc(o.cond)}${o.year ? ' · ' + o.year : ''} · ${esc(o.platform)}` +
         `</span></span>` +
         `<span class="c4 lim">${o.limit == null ? '<span class="muted">Wert noch offen</span>' : o.under ? 'lohnt sich bis<br><b>' + chf(o.limit) + '</b> Gebot' : '<span class="muted">Gebot schon über<br>dem Wert (' + chf(o.limit) + ')</span>'}</span>` +
-        `<span class="c5 end" title="${esc(ends(o.ends_at))}">${esc(left(o.ends_at))}<br><span class="muted">${esc(ends(o.ends_at))}</span></span></a>`).join('') : '';
+        `<span class="c5 end" title="${esc(ends(o.ends_at))}">${o.ends_at ? `${esc(left(o.ends_at))}<br><span class="muted">${esc(ends(o.ends_at))}</span>` : '<span class="muted">Auktion (Ende offen)</span>'}</span></a>`).join('') : '';
     }
     if ($('vw-ko')) {
       const kos = D.ko_summary || {};

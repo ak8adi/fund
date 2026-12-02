@@ -17,7 +17,7 @@
           <span class="big-price" title="{{ 'Von der KI aus dem Setpreis geschätzt' if h.single_estimated else 'Einzelpreis laut Inserat' }}">{{ price(h.single_price, h.currency, h.single_estimated) }}</span>
           <span class="set-price">({{ 'geschätzt aus Setpreis' if h.single_estimated else 'einzeln, Setpreis' }} {{ "{:,.0f}".format(h.price).replace(",", "'") }} {{ h.currency or 'CHF' }})</span>
         {% else %}
-          {% if h.auction and h.bid_price and not (h.price and h.price > h.bid_price) %}<span class="set-price">Gebot</span>{% endif %}
+          {% if is_bidding(h) %}<span class="set-price">Gebot</span>{% endif %}
           <span class="big-price">{{ price(h.price, h.currency) }}</span>
           {% if h.first_price and h.price and h.price < h.first_price %}<span class="drop">↓ statt {{ price(h.first_price, h.currency) }}</span>{% endif %}
         {% endif %}
@@ -33,7 +33,7 @@
       {% if h.is_new %}<span class="chip new">Neu</span>{% endif %}
       {% if h.gone_at %}<span class="chip bad">{{ 'Abgelaufen' if h.ends_at and h.gone_at == h.ends_at else 'Nicht mehr verfügbar' }}</span>{% endif %}
       {% if h.reserved and not h.gone_at %}<span class="chip hint" title="Laut Plattform reserviert – kann wieder frei werden">Reserviert</span>{% endif %}
-      {% if h.auction %}<span class="chip auction" title="Auktion{% if h.ends_at %} bis {{ h.ends_at | ago }}{% endif %}{% if h.price and h.bid_price and h.price != h.bid_price %} · Sofort kaufen für {{ price(h.price, h.currency) }}{% endif %}">🔨 Auktion{% if h.bid_price %} · {{ h.bids or 0 }} Gebot{{ '' if h.bids == 1 else 'e' }}, {{ price(h.bid_price, h.currency) }}{% endif %}{% if h.ends_at and not h.gone_at %} · {{ h.ends_at | left }}{% endif %}</span>
+      {% if is_auction(h) %}<span class="chip auction" title="Auktion{% if h.ends_at %} bis {{ h.ends_at | ago }}{% endif %}{% if h.price and h.bid_price and h.price != h.bid_price %} · Sofort kaufen für {{ price(h.price, h.currency) }}{% endif %}">🔨 Auktion{% if h.bid_price %} · {{ h.bids or 0 }} Gebot{{ '' if h.bids == 1 else 'e' }}, {{ price(h.bid_price, h.currency) }}{% elif not h.auction %} · extern (Preis offen){% endif %}{% if h.ends_at and not h.gone_at %} · {{ h.ends_at | left }}{% endif %}</span>
       {% elif h.ends_at and not h.gone_at and h.platform == 'ricardo' %}<span class="chip muted-chip" title="Laufzeit des Inserats">{{ h.ends_at | left }}</span>{% endif %}
       {% if h.ai_req == 'ja' %}<span class="chip good" title="Erfüllt deine KI-Filterung">✓ {{ h.ai_req_note or 'passt' }}</span>
       {% elif h.ai_req == 'unklar' %}<span class="chip hint" title="Im Inserat nicht angegeben – beim Verkäufer nachfragen">? {{ h.ai_req_note or 'Angabe fehlt' }}</span>

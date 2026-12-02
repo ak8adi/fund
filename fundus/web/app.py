@@ -25,7 +25,7 @@ from ..matching import clean_alts, excluded, matches_search
 from .. import notify
 from ..notify import format_price, image_url, send_test, send_weekly
 from ..scheduler import apply_schedule, next_runs, start_scheduler
-from ..trust import LEVELS
+from ..trust import LEVELS, is_auction, bidding as is_bidding
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -142,6 +142,8 @@ templates.env.filters["left"] = left
 templates.env.filters["clock"] = clock
 templates.env.globals["price"] = format_price
 templates.env.globals["trust_labels"] = LEVELS
+templates.env.globals["is_auction"] = is_auction
+templates.env.globals["is_bidding"] = is_bidding
 
 
 def _labels() -> dict[str, str]:
