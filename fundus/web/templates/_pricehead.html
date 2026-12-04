@@ -4,10 +4,11 @@
 {% set hd = views.head %}
 <div class="ph">
   {% if hd.used %}
-  <a class="tile used" href="#beste-gebote">
+  <a class="tile used" href="/go/{{ hd.used.key | urlencode }}" target="_blank" rel="noopener" title="Günstigstes passendes Angebot direkt öffnen">
     <span class="lbl">Gebraucht ab</span>
     <span class="val">{{ price(hd.used.pay, 'CHF') }}</span>
-    <span class="sub">{{ hd.used.breakdown or hd.used.title }}</span>
+    <span class="sub">{{ hd.used.title | truncate(65, True, '…') }}</span>
+    {% if hd.used.breakdown %}<span class="sub">{{ hd.used.breakdown }}</span>{% endif %}
   </a>
   {% else %}
   <div class="tile empty"><span class="lbl">Gebraucht</span><span class="val">noch nichts Passendes</span></div>

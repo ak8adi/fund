@@ -139,3 +139,34 @@ def test_regular_front_sorts_before_cheap_risk_front():
     assert fronts[0]["cheap_risk"] is False
     assert any(o["cheap_risk"] for o in fronts)
     assert fronts[-1]["cheap_risk"] is True
+
+
+def test_price_head_matches_best_deals_and_links_directly():
+    from urllib.parse import quote
+    from fastapi.testclient import TestClient
+    from fundus.web import app as webapp
+
+    sid = db.save_search({"query": "macbook pro", "requirements": "mindestens 2021"})
+    unclear = Listing(platform="tutti", external_id="u1", title="MacBook Pro unklar", url="https://www.tutti.ch/de/vi/7001", price=600)
+    db.upsert_listing(unclear, "ok", [])
+    db.add_hit(sid, unclear.key, False)
+    db.update_hit_ai(sid, unclear.key, True, "MacBook Pro", "gut", req="unklar", req_note="Baujahr fehlt")
+
+    verified = []
+    for i, p in enumerate((750, 900, 1000)):
+        l = Listing(platform="tutti", external_id=f"v{i}", title=f"MacBook Pro 2021 {p}", url=f"https://www.tutti.ch/de/vi/{7100 + i}", price=p)
+        db.upsert_listing(l, "ok", [])
+        db.add_hit(sid, l.key, False)
+        db.update_hit_ai(sid, l.key, True, "MacBook Pro 2021", "sehr gut", year=2021, req="ja")
+        verified.append(l)
+
+    scoring.rescore_search(sid)
+    built = views.build(sid)
+    assert built["head"]["used"]["key"] == verified[0].key
+    assert built["head"]["used"]["pay"] >= 750
+
+    with TestClient(webapp.app) as client:
+        html = client.get(f"/search/{sid}").text
+        expected_href = f'/go/{quote(verified[0].key, safe="")}'
+        assert f'<a class="tile used" href="{expected_href}"' in html
+        assert 'href="#beste-gebote"' not in html

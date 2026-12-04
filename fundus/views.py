@@ -219,7 +219,10 @@ def price_head(search: dict, offers: list[dict]) -> dict:
     beide als Endpreis bis zu dir, mit Aufschlüsselung (Preis, Versand, Import)."""
     from . import newprice
     usable = [o for o in offers if not o["ko"] and not o.get("bidding")]  # ein Gebot ist kein «ab»-Preis
-    used = min(usable, key=lambda o: o["pay"]) if usable else None
+    front = [o for o in offers if o["front"]]
+    regular_front = [o for o in front if not o.get("cheap_risk")]
+    pool = regular_front or front or [o for o in usable if not o.get("unverified")] or usable
+    used = min(pool, key=lambda o: o["pay"]) if pool else None
     options = newprice.buy_options(search) if search.get("new_price_offers") else []
     new = newprice.best_new(options, "neu")
     refurb = newprice.best_new(options, "erneuert")
