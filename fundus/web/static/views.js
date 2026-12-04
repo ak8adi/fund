@@ -52,7 +52,9 @@ window.FundusViews = (function () {
 
     function hover(node, o) {
       node.addEventListener('mousemove', ev => {
-        tip.innerHTML = `<b>${payText(o)}</b>${o.bidding && o.limit != null ? ' (lohnt sich bis ' + chf(o.limit) + ')' : ''} · ${esc(o.cond)}${o.year ? ' · ' + o.year : ''}<br>${esc(o.title)}<br>` +
+        tip.innerHTML = `<b>${payText(o)}</b>${o.value != null ? ' · Wert ≈ ' + chf(o.value) : ''}${o.bidding && o.limit != null ? ' (lohnt sich bis ' + chf(o.limit) + ')' : ''} · ${esc(o.cond)}${o.year ? ' · ' + o.year : ''}<br>` +
+          (o.spec ? `<span style="opacity:.85">${esc(o.spec)}</span><br>` : '') +
+          `${esc(o.title)}<br>` +
           `<span style="opacity:.75">${esc(o.delivery)}${o.ko ? ' · aussortiert: ' + esc(o.ko) : ''}</span>`;
         tip.style.left = Math.min(ev.clientX + 14, innerWidth - 300) + 'px'; tip.style.top = ev.clientY + 14 + 'px'; tip.style.opacity = 1;
       });
@@ -83,6 +85,7 @@ window.FundusViews = (function () {
         : (o.auction ? '<span class="auction-tag">🔨 Auktion + Sofortkauf</span>' : '');
       const extras = [
         auctionBadge,
+        o.spec ? `<span class="spec-tag">${esc(o.spec)}</span>` : '',
         o.set_items ? `<span class="bundle-tag" title="${esc(o.set_items)}">📦 Bundle: ${esc(o.set_items)}</span>` : '',
         o.img_note && o.img_note !== 'keine Fotos ladbar' && !o.img_note.includes('nicht erkennbar')
           ? `<span class="img-note-tag">📷 ${esc(o.img_note)}</span>` : '',
@@ -184,7 +187,7 @@ window.FundusViews = (function () {
           return `
           <div class="row auc${o.under ? ' under' : ''}${o.favorite ? ' is-fav' : ''}">
             <a class="row-link" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b title="aktuelles Gebot">${chf(o.bid_chf)}</b>` +
-            `<span>${esc(o.title)}<br><span class="muted">🔨 <b>${o.ends_at ? esc(left(o.ends_at)) : 'Externe Auktion'}</b> · beim Gebot ${chf(o.bid_pay)} bis zu dir · ${o.bidding ? '' : 'Sofortkauf ' + chf(o.pay) + ' · '}${o.bids != null ? o.bids + (o.bids === 1 ? ' Gebot' : ' Gebote') + ' · ' : ''}${esc(o.cond)}${o.year ? ' · ' + o.year : ''} · ${esc(o.platform)}` +
+            `<span>${esc(o.title)}<br><span class="muted">🔨 <b>${o.ends_at ? esc(left(o.ends_at)) : 'Externe Auktion'}</b> · beim Gebot ${chf(o.bid_pay)} bis zu dir · ${o.bidding ? '' : 'Sofortkauf ' + chf(o.pay) + ' · '}${o.bids != null ? o.bids + (o.bids === 1 ? ' Gebot' : ' Gebote') + ' · ' : ''}${o.spec ? esc(o.spec) + ' · ' : ''}${esc(o.cond)}${o.year ? ' · ' + o.year : ''} · ${esc(o.platform)}` +
             `</span></span>` +
             `<span class="c4 lim">${o.limit == null ? '<span class="muted">Wert noch offen</span>' : o.under ? 'lohnt sich bis<br><b>' + chf(o.limit) + '</b> Gebot' + ratioTag : '<span class="muted">Gebot schon über<br>dem Wert (' + chf(o.limit) + ')</span>'}</span>` +
             `<span class="c5 end" title="${esc(ends(o.ends_at))}">${o.ends_at ? `${esc(left(o.ends_at))}<br><span class="muted">${esc(ends(o.ends_at))}</span>` : '<span class="muted">Auktion (Ende offen)</span>'}</span></a>` +
@@ -214,6 +217,7 @@ window.FundusViews = (function () {
           ['Endpreis', o => o.bidding ? `${chf(o.pay)} beim Gebot ${chf(o.bid_chf)}` + (o.limit != null ? ` · lohnt sich bis ${chf(o.limit)} Gebot` : '') : chf(o.pay), o => o.bidding ? -Infinity : -o.pay],
           ['Aufschlüsselung', o => o.breakdown || '–', null],
           ['Fairer Wert', o => chf(o.value), o => o.value || 0],
+          ['Ausstattung', o => o.spec || '–', null],
           ['Wert ÷ Preis', o => o.ratio ? '×' + o.ratio.toFixed(2) : o.bidding ? 'offen' : '–', o => o.ratio || 0],
           ['Zustand', o => o.cond, o => -COND.indexOf(o.cond)],
           ['Jahrgang', o => o.year || '–', o => o.year || 0],

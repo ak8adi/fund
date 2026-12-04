@@ -354,7 +354,8 @@ def _build(search_id: int) -> dict:
         pay = scoring.pay_price_chf(h, fx)
         if not pay or scoring.out_of_range(h, search, fx):
             continue
-        value = scoring.fair_value(h, reference, year, new_price) if reference else None
+        has_ai_fair = bool(h.get("ai_fair_chf") and float(h["ai_fair_chf"]) > 0)
+        value = scoring.fair_value(h, reference, year, new_price) if (reference or has_ai_fair) else None
         when = _when(h)
         open_bid = bidding(h)
         limit = bid_pay = None
@@ -364,7 +365,7 @@ def _build(search_id: int) -> dict:
             hb = as_bid(h)
             if p := deliv.plan(hb, fx, dcfg, search.get("product_size"), search.get("product_weight")):
                 bid_pay = round(p.total)
-                if reference:
+                if reference or has_ai_fair:
                     limit = round(scoring.auction_limit(hb, p, reference, fx, year, new_price)[1])
         label = h.get("delivery") or ""
         p = deliv.plan(h, fx, dcfg, search.get("product_size"), search.get("product_weight"))
@@ -392,7 +393,9 @@ def _build(search_id: int) -> dict:
             "drop": bool(h.get("first_price") and h.get("price") and h["price"] < h["first_price"]),
             "reason": h.get("score_reason"), "ko": ko_reason(h, pay, reference, search.get("last_run_at"), search, region), "front": False,
             "unverified": scoring.unverified_description(h),
-            "cheap_risk": bool(pay and reference and pay < scoring.SCAM_RATIO * reference and not open_bid),
+            "cheap_risk": bool(pay and (value if has_ai_fair else reference) and pay < scoring.SCAM_RATIO * (value if has_ai_fair else reference) and not open_bid),
+            "spec": h.get("ai_spec"),
+            "fair_est": has_ai_fair,
             "favorite": bool(h.get("favorite")),
             "set_items": h.get("ai_set_items"),
             "img_note": h.get("img_note"),

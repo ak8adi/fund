@@ -22,7 +22,7 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest")
 MODELS_SMART = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-MODELS_PRO = ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+MODELS_PRO = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 MODEL_COOLDOWN_SEC = 300.0
 _model_cooldown: dict[str, float] = {}
@@ -350,6 +350,88 @@ def evaluate_listings(search_id: int) -> int:
     scoring.rescore_search(search_id)
     return done
 
+
+VALUATION_BATCH = 30
+VALUATION_INSTRUCTION = """Du bist ein präziser Gebrauchtmarkt-Gutachter für die Schweiz / DACH-Region (Jahr 2026).
+Du schätzt den REALISTISCHEN fairen Gebrauchtmarktpreis in CHF im typischen Zustand «gut» – BLIND, also ohne den geforderten Preis des Verkäufers zu kennen!
+Antworte AUSSCHLIESSLICH mit gültigem JSON (Array mit einem Objekt pro Inserat):
+- key: (string) exakter Inserat-Key
+- spec: (string) ganz knappe Ausstattungs-/Modell-Zusammenfassung (max. 55 Zeichen), z.B. "M1 Max · 64GB · 2TB · 2021" oder "2024 · SLS · Alu-Bar" oder "Pi 5 · 8GB + Gehäuse" oder "Vitra Original · Holz"
+- fair_chf: (number) geschätzter fairer Gebrauchtpreis in CHF im Zustand «gut».
+
+WICHTIGE BEWERTUNGSREGELN (gelten universell für alle Produktkategorien):
+1. Technik/Computer/Elektronik: Chip-Generation & Leistungsstufe (z.B. Base vs. Pro vs. Max vs. Ultra), CPU/GPU-Kerne, RAM (16 vs. 32/64/128 GB), SSD (256GB vs. 512GB/1TB/2TB/4TB), Displaygrösse, Modelljahr bzw. Raspi-Modell (Pi 1/Zero/Pico vs. Pi 4/Pi 5 8GB) prägen den Marktwert massiv – gewichte echte Mehrleistung realistisch (M4 Max 64GB ist ein Vielfaches wert von einem M1 Pro 16GB!).
+2. Sport/Outdoor/Kites: Modelljahr/Generation, Modelllinie (z.B. SLS/D/LAB vs. Standard), Material/Grösse/Breite machen grosse Wertunterschiede.
+3. Möbel/Design/Sonstiges: Original-Hersteller (z.B. Vitra, Hans Wegner, FDB, echte Antiquität) vs. schlichte Gebrauchtmöbel, Material (Massivholz/Leder vs. Furnier/Kunststoff), Set-/Zubehörumfang.
+4. Sets & Einzelpreise: Wenn `single_only: true`, schätze NUR das gesuchte Hauptprodukt ohne Set-Beigaben. Wenn `single_only: false` und `set_items` gesetzt ist, schätze den Wert des gesamten sinnvollen Pakets.
+5. Fehlt eine technische Angabe (z.B. ob Base, Pro oder Max, oder RAM/SSD ungenannt): rechne konservativ mit der üblichen Basis-Konfiguration des jeweiligen Modells/Jahrgangs.
+6. Keine Fantasiezahlen, keine Rundung auf 0: immer realistische Schweizer Gebrauchtmarktpreise Ende 2026 in CHF für Zustand «gut» (Zustands-Auf-/Abschläge rechnet das Programm selbst!)."""
+
+
+def estimate_fair_values(search_id: int, batch_size: int = VALUATION_BATCH, keys: list[str] | None = None) -> int:
+    """Schätzt für Treffer einer Suche den ausstattungsspezifischen fairen Gebrauchtpreis (blind, ohne Angebotspreis)."""
+    cfg = get_config()
+    api_key = cfg.get("ai", {}).get("gemini_api_key")
+    search = db.get_search(search_id)
+    if not api_key or not search:
+        return 0
+    copied = 0
+    if keys is None:
+        copied = db.copy_cached_valuations(search_id)
+        todo = db.hits_needing_valuation(search_id, limit=batch_size)
+    else:
+        wanted = set(keys)
+        todo = [h for h in db.hits_for_search(search_id, limit=5000)
+                if h["key"] in wanted and h.get("ai_relevant") == 1 and not h.get("gone_at")]
+    if not todo:
+        if copied:
+            scoring.rescore_search(search_id)
+        return copied
+
+    items = [{
+        "key": h["key"],
+        "title": h["title"],
+        "description": (h.get("description_full") or "")[:500],
+        "year": h.get("ai_year"),
+        "set_items": h.get("ai_set_items"),
+        "single_only": bool(h.get("single_price")),
+    } for h in todo]
+    ctx = {
+        "suche": search.get("query"),
+        "basis_neupreis_chf": search.get("new_price"),
+        "suche_marktpreis_median_chf": round(search["market_price"]) if search.get("market_price") else None,
+        "inserate": items,
+    }
+    prompt = json.dumps(ctx, ensure_ascii=False)
+    try:
+        results = _gemini_json(prompt, VALUATION_INSTRUCTION, api_key, models=MODELS_PRO, timeout=90)
+    except Exception as exc:
+        log.warning("Spec-Bewertung fehlgeschlagen (Suche %s): %s", search_id, exc)
+        if copied:
+            scoring.rescore_search(search_id)
+        return copied
+
+    by_key = {h["key"]: h for h in todo}
+    done = 0
+    for r in results if isinstance(results, list) else []:
+        if not isinstance(r, dict):
+            continue
+        k = r.get("key")
+        if k not in by_key:
+            continue
+        try:
+            fair = float(r.get("fair_chf"))
+        except (TypeError, ValueError):
+            continue
+        if not (1.0 <= fair <= 500_000.0):
+            continue
+        spec = str(r.get("spec") or "").strip()[:60] or None
+        db.update_hit_valuation(search_id, k, round(fair, 2), spec)
+        done += 1
+    if done or copied:
+        scoring.rescore_search(search_id)
+    return done + copied
+
 def price_text(h: dict) -> str:
     """Preis für die KI – bei Auktionen mit Gebot und Laufzeit, damit ein tiefes Startgebot nicht als Betrug gilt."""
     cur = h.get("currency") or ""
@@ -561,6 +643,10 @@ def start_background_evaluation(search_id: int):
             while True:
                 processed = evaluate_listings(search_id)
                 if processed == 0:
+                    for _ in range(15):
+                        if not estimate_fair_values(search_id):
+                            break
+                        time.sleep(2)
                     search = db.get_search(search_id) or {}
                     if search.get("image_auto") and search.get("image_prompt"):
                         while analyze_images(search_id):
@@ -692,5 +778,6 @@ def reevaluate_single_listing(key: str, search_id: int) -> bool:
     r = results[0] if isinstance(results, list) and results else results
     if not isinstance(r, dict) or not _store_facts(search, {**r, "key": key}):
         return False
+    estimate_fair_values(search_id, keys=[key])
     scoring.rescore_search(search_id)
     return True

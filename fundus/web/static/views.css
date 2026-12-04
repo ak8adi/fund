@@ -92,6 +92,7 @@
 }
 .card2.is-fav { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
 .card2 .bundle-tag { font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface-2); padding: 3px 8px; border-radius: 8px; }
+.card2 .spec-tag { font-size: 11.5px; font-weight: 600; color: var(--ink); background: var(--surface-2); padding: 2px 8px; border-radius: 999px; width: fit-content; }
 .card2 .img-note-tag { font-size: 12px; color: var(--muted); }
 .card2 .fav-btn {
   position: absolute;

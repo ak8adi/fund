@@ -109,10 +109,18 @@ def tier_for(score: int) -> str:
     return "S" if score >= 80 else "A" if score >= 65 else "B" if score >= 45 else "C"
 
 
-def fair_value(h: dict, market: float, typical_year: float | None = None, new_price: float | None = None) -> float:
-    """Fairer Preis dieses Angebots in CHF: Marktpreis, angepasst an Zustand und Modelljahr, nie über neu."""
+def fair_value(h: dict, market: float | None, typical_year: float | None = None, new_price: float | None = None) -> float:
+    """Fairer Preis dieses Angebots in CHF: spezifischer KI-Ausstattungswert (ai_fair_chf) oder Such-Marktpreis,
+    angepasst an Zustand und Modelljahr. Bei höherer Ausstattung als dem Basis-Neupreis nicht am Basis-Neupreis kappen."""
     cond = h.get("ai_condition") or "unbekannt"
-    value = market * CONDITION_VALUE.get(cond, TYPICAL) / TYPICAL
+    ai_fair = h.get("ai_fair_chf")
+    if ai_fair is not None and float(ai_fair) > 0:
+        ai_fair = float(ai_fair)
+        value = ai_fair * CONDITION_VALUE.get(cond, TYPICAL) / TYPICAL
+        if new_price and ai_fair <= new_price * 1.1:
+            value = min(value, new_price * CONDITION_VALUE.get(cond, TYPICAL))
+        return value
+    value = float(market or 0) * CONDITION_VALUE.get(cond, TYPICAL) / TYPICAL
     year = h.get("ai_year")
     if year and typical_year:
         value *= (1 - YEARLY_LOSS) ** max(-6, min(6, typical_year - year))
@@ -135,11 +143,18 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
     year = h.get("ai_year")
     value = fair_value(h, market, typical_year, new_price)
     score = 50 + SLOPE * math.log2(value / total) - plan.penalty
-    diff = (1 - total / market) * 100
-    parts = [f"Endpreis {abs(diff):.0f} % {'unter' if diff >= 0 else 'über'} "
-             + (f"geschätztem Marktpreis ({_chf(market)} CHF, 60 % vom Neupreis)" if market_estimated
-                else f"Marktpreis ({_chf(market)} CHF)")]
-    if new_price:
+    has_ai_fair = bool(h.get("ai_fair_chf") and float(h["ai_fair_chf"]) > 0)
+    if has_ai_fair:
+        diff = (1 - total / value) * 100
+        spec = f" · {h['ai_spec']}" if h.get("ai_spec") else ""
+        parts = [f"Endpreis {abs(diff):.0f} % {'unter' if diff >= 0 else 'über'} fairem Wert ({_chf(value)} CHF{spec})"]
+    else:
+        diff = (1 - total / market) * 100
+        parts = [f"Endpreis {abs(diff):.0f} % {'unter' if diff >= 0 else 'über'} "
+                 + (f"geschätztem Marktpreis ({_chf(market)} CHF, 60 % vom Neupreis)" if market_estimated
+                    else f"Marktpreis ({_chf(market)} CHF)")]
+    apply_new_cap = new_price and (not has_ai_fair or float(h["ai_fair_chf"]) <= new_price * 1.1)
+    if apply_new_cap:
         if price > new_price:
             score = min(score, 30)
             parts.append(f"teurer als neu ({_chf(new_price)} CHF)")
@@ -151,16 +166,17 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
         parts.append(f"Jahrgang {year}")
     if h.get("single_price"):
         parts.append("Einzelpreis aus Set geschätzt" if h.get("single_estimated") else "Einzelpreis aus Set")
+    scam_ref = value if has_ai_fair else market
     if is_defective(h, search):
         score = 0
         parts.append("defekt – ausgeschlossen")
-    elif is_placeholder_price(h, market):
+    elif is_placeholder_price(h, scam_ref):
         score = 0
         parts.append("Platzhalterpreis – ausgeschlossen")
     elif unverified_description(h):
         score = min(score, 59)
         parts.append("Beschreibung nicht prüfbar – Zustand/Mängel im Inserat prüfen")
-    if total / market < SCAM_RATIO:  # extrem günstig: nicht mehr deckeln, aber sichtbar auf Prüfung hinweisen
+    if scam_ref and total / scam_ref < SCAM_RATIO:  # extrem günstig: nicht mehr deckeln, aber sichtbar auf Prüfung hinweisen
         parts.append("sehr günstig – Seriosität prüfen")
     penalty = TRUST_PENALTY.get(h.get("trust_level"), 0)
     if penalty:
@@ -257,16 +273,16 @@ def rescore_search(search_id: int) -> float | None:
             rows.append((None, None, why, p.total, label, h["key"]))
         elif bidding(h):  # kein Score: der Preis steht erst am Ende fest (Auktions-Bereich, auctions.py)
             bid = f"aktuelles Gebot {_chf(effective_price_chf(h, fx))} CHF"
-            if reference is None:
+            if reference is None and not h.get("ai_fair_chf"):
                 rows.append((None, None, f"Auktion – {bid}, der Endpreis steht noch nicht fest", p.total, label, h["key"]))
             else:
                 value, limit = auction_limit(h, p, reference, fx, year, new_price)
                 rows.append((None, None, f"Auktion – {bid}. Wert für dich ≈ {_chf(value)} CHF: lohnt sich bis "
                                          f"{_chf(limit)} CHF Gebot", p.total, label, h["key"]))
-        elif reference is None:
+        elif reference is None and not h.get("ai_fair_chf"):
             rows.append((None, None, "Noch zu wenig Vergleichspreise für einen Marktpreis", p.total, label, h["key"]))
         else:
-            score, reason, total = score_hit(h, reference, fx, year, dcfg, new_price, p, market is None, search=search)
+            score, reason, total = score_hit(h, reference or float(h["ai_fair_chf"]), fx, year, dcfg, new_price, p, market is None, search=search)
             rows.append((score, tier_for(score), reason, total, label, h["key"]))
     db.set_scores(search_id, market, rows)
     if deliv.pending():  # neue Abholorte: Fahrzeiten nachschlagen, danach neu rechnen

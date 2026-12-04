@@ -134,14 +134,16 @@ def _ensure_chat_cols(conn):
 
 HIT_AI_SELECT = ", ".join(f"h.{col}" for col in (
     "ai_relevant", "ai_reason", "ai_condition", "ai_shipping", "single_price", "ai_year", "ai_shipping_cost", "ai_score",
-    "ai_tier", "score_reason", "total_chf", "ai_req", "ai_req_note", "ai_set_items", "single_estimated", "ai_size", "ai_weight", "delivery", "img_note", "img_done"))
+    "ai_tier", "score_reason", "total_chf", "ai_req", "ai_req_note", "ai_set_items", "single_estimated", "ai_size", "ai_weight", "delivery", "img_note", "img_done",
+    "ai_fair_chf", "ai_spec"))
 HIT_AI_COLS = {"ai_relevant": "INTEGER", "ai_reason": "TEXT", "ai_condition": "TEXT", "ai_shipping": "TEXT",
                "single_price": "REAL", "ai_year": "INTEGER", "ai_shipping_cost": "REAL", "total_chf": "REAL", "ai_score": "INTEGER", "ai_tier": "TEXT", "score_reason": "TEXT",
                "ai_req": "TEXT", "ai_req_note": "TEXT",
                "ai_set_items": "TEXT", "single_estimated": "INTEGER",   # Set-Inhalt; single_price von der KI geschätzt
                "ai_size": "TEXT", "ai_weight": "REAL",                # Versandgrösse (delivery.SIZES) und kg
                "delivery": "TEXT",
-               "img_note": "TEXT", "img_done": "TEXT"}                # Bildanalyse: Befund; mit welchem Auftrag geprüft                                    # beste Lieferart, kurz (delivery.plan)  # ai_req: Freitext-Anforderungen erfüllt? ja/nein/unklar
+               "img_note": "TEXT", "img_done": "TEXT",                # Bildanalyse: Befund; mit welchem Auftrag geprüft
+               "ai_fair_chf": "REAL", "ai_spec": "TEXT"}              # Spezifischer fairer Marktwert (CHF, Zustand 'gut') & Kurz-Ausstattung
 
 
 def _migrate_ai_to_hits(c: sqlite3.Connection, l_cols: set[str]) -> None:
@@ -664,7 +666,8 @@ def reset_hit_ai(search_id: int | None, key: str) -> None:
     sql = """UPDATE hits SET ai_relevant = NULL, ai_reason = NULL, ai_condition = NULL, ai_shipping = NULL,
                              single_price = NULL, ai_year = NULL, ai_shipping_cost = NULL, total_chf = NULL, ai_score = NULL, ai_tier = NULL, score_reason = NULL,
                              ai_req = NULL, ai_req_note = NULL, ai_set_items = NULL, single_estimated = NULL,
-                             ai_size = NULL, ai_weight = NULL, delivery = NULL, img_note = NULL, img_done = NULL
+                             ai_size = NULL, ai_weight = NULL, delivery = NULL, img_note = NULL, img_done = NULL,
+                             ai_fair_chf = NULL, ai_spec = NULL
              WHERE listing_key = ?"""
     with connect() as c:
         if search_id is None:
@@ -690,10 +693,49 @@ def reset_search_ai(search_id: int) -> None:
                                      single_price = NULL, ai_year = NULL, ai_shipping_cost = NULL, total_chf = NULL,
                                      ai_score = NULL, ai_tier = NULL, score_reason = NULL, ai_req = NULL, ai_req_note = NULL,
                                      ai_set_items = NULL, single_estimated = NULL, ai_size = NULL, ai_weight = NULL,
-                                     delivery = NULL, img_note = NULL, img_done = NULL
+                                     delivery = NULL, img_note = NULL, img_done = NULL,
+                                     ai_fair_chf = NULL, ai_spec = NULL
                      WHERE search_id = ? AND hidden = 0 AND ai_reason IS NOT 'Manuell eingeblendet'
                        AND (ai_relevant IS NULL OR ai_relevant = 1 OR ai_req = 'nein' OR ai_reason LIKE ? || '%')""",
                   (search_id, REQ_FAILED))
+
+
+def copy_cached_valuations(search_id: int) -> int:
+    """Übernimmt gespeicherte Spec-Bewertungen (ai_fair_chf, ai_spec) desselben Inserats aus anderen Suchen."""
+    with connect() as c:
+        cur = c.execute(
+            """UPDATE hits
+               SET ai_fair_chf = (SELECT h2.ai_fair_chf FROM hits h2
+                                  WHERE h2.listing_key = hits.listing_key AND h2.ai_fair_chf IS NOT NULL
+                                    AND h2.single_price IS NULL LIMIT 1),
+                   ai_spec = COALESCE(ai_spec, (SELECT h2.ai_spec FROM hits h2
+                                                WHERE h2.listing_key = hits.listing_key AND h2.ai_fair_chf IS NOT NULL
+                                                  AND h2.single_price IS NULL LIMIT 1))
+               WHERE search_id = ? AND ai_relevant = 1 AND single_price IS NULL AND ai_fair_chf IS NULL
+                 AND EXISTS (SELECT 1 FROM hits h2
+                             WHERE h2.listing_key = hits.listing_key AND h2.ai_fair_chf IS NOT NULL
+                               AND h2.single_price IS NULL)""",
+            (search_id,),
+        )
+        return cur.rowcount
+
+
+def hits_needing_valuation(search_id: int, limit: int = 30) -> list[dict]:
+    """Relevante, offene Treffer einer Suche ohne spezifische faire Wertermittlung (ai_fair_chf)."""
+    sql = f"""SELECT l.*, h.search_id, {HIT_AI_SELECT} FROM hits h JOIN listings l ON l.key = h.listing_key
+              WHERE h.search_id = ? AND h.hidden = 0 AND h.ai_relevant = 1 AND l.gone_at IS NULL
+                AND h.ai_fair_chf IS NULL
+              ORDER BY h.favorite DESC, h.ai_score IS NULL, h.ai_score DESC, l.price ASC LIMIT ?"""
+    with connect() as c:
+        return [_listing_row(r) for r in c.execute(sql, (search_id, limit))]
+
+
+def update_hit_valuation(search_id: int, key: str, fair_chf: float | None, spec: str | None) -> None:
+    with connect() as c:
+        c.execute(
+            "UPDATE hits SET ai_fair_chf = ?, ai_spec = ? WHERE search_id = ? AND listing_key = ?",
+            (fair_chf, spec, search_id, key),
+        )
 
 
 def set_hit_relevant(search_id: int, key: str, relevant: bool, reason: str) -> None:
