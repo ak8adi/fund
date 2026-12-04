@@ -875,11 +875,41 @@ def set_auction_alert(search_id: int, key: str, result: str) -> None:
 
 def update_auction(key: str, bid_price: float | None, bids: int | None, ends_at: str | None = None,
                    price: float | None = None) -> None:
-    """Frischer Stand einer Auktion (Gebot, Anzahl Gebote, evtl. verlängertes Ende)."""
+    """Frischer Stand einer Auktion (Gebot, Anzahl Gebote, evtl. verlängertes Ende, Preis-Historie)."""
+    ts = now()
     with connect() as c:
+        existing = c.execute("SELECT price, bid_price, currency FROM listings WHERE key = ?", (key,)).fetchone()
+        new_price = price
+        if new_price is None and bid_price is not None and existing is not None:
+            old_p, old_b = existing["price"], existing["bid_price"]
+            if old_p is None or old_b is None or old_p <= old_b:
+                new_price = bid_price
+        if existing is not None:
+            effective_new = new_price if new_price is not None else bid_price
+            old_effective = existing["price"] if existing["price"] is not None else existing["bid_price"]
+            if effective_new is not None and effective_new > 0 and old_effective != effective_new:
+                c.execute("INSERT INTO price_history (listing_key, price, currency, seen_at) VALUES (?,?,?,?)",
+                          (key, effective_new, existing["currency"] or "CHF", ts))
         c.execute("""UPDATE listings SET bid_price = COALESCE(?, bid_price), bids = COALESCE(?, bids),
-                                        ends_at = COALESCE(?, ends_at), price = COALESCE(?, price), last_seen = ?
-                     WHERE key = ?""", (bid_price, bids, ends_at, price, now(), key))
+                                        ends_at = COALESCE(?, ends_at), price = COALESCE(?, price),
+                                        last_seen = ?, checked_at = ?
+                     WHERE key = ?""", (bid_price, bids, ends_at, new_price, ts, ts, key))
+
+
+def update_listing_price(key: str, price: float, currency: str | None = None) -> bool:
+    """Aktualisiert den Preis eines Inserats nach einer Detail-Abfrage, falls er sich geändert hat."""
+    if price is None or price <= 0:
+        return False
+    ts = now()
+    with connect() as c:
+        existing = c.execute("SELECT price, currency FROM listings WHERE key = ?", (key,)).fetchone()
+        if not existing or existing["price"] == price:
+            return False
+        cur = existing["currency"] or currency or "CHF"
+        c.execute("INSERT INTO price_history (listing_key, price, currency, seen_at) VALUES (?,?,?,?)",
+                  (key, price, cur, ts))
+        c.execute("UPDATE listings SET price = ?, last_seen = ? WHERE key = ?", (price, ts, key))
+        return True
 
 
 def app_notices_after(after: int, limit: int = 20) -> list[dict]:

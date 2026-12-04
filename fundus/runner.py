@@ -12,12 +12,12 @@ from . import archive, db, fx as fx_rates, newprice, scoring
 from .ai import apply_platform_shipping
 from .adapters import AdapterError, BlockedError, GoneError, all_adapters, adapter_for_source
 from .adapters.base import fetch_html
-from .adapters.extract import extract_description_from_page, shipping_from_page, status_from_page
+from .adapters.extract import extract_description_from_page, price_from_page, shipping_from_page, status_from_page
 from .config import get_config
 from .matching import excluded, matches_query, matches_search, search_terms, words
 from .models import Listing
 from .notify import notify_hits
-from .trust import assess, price_in_chf
+from .trust import assess, bidding, price_in_chf
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +102,10 @@ def check_listing(adapters, hit: dict) -> str:
             return "gone"
         if d["description"]:
             db.update_listing_description(hit["key"], d["description"])
-        db.mark_listing_checked(hit["key"])
+        if d.get("bid_price") is not None or d.get("bids") is not None or d.get("ends_at") or d.get("price") is not None:
+            db.update_auction(hit["key"], d.get("bid_price"), d.get("bids"), d.get("ends_at"), d.get("price"))
+        else:
+            db.mark_listing_checked(hit["key"])
         return "ok"
     fetcher = adapter.platform_cfg().get("fetcher", "http") if hasattr(adapter, "platform_cfg") else "http"
     try:  # Kleinanzeigen zeigt «Reserviert»/«Gelöscht» nur auf der mobilen Seite im HTML (Desktop: per Skript)
@@ -117,6 +120,9 @@ def check_listing(adapters, hit: dict) -> str:
     reserved = status == "reserved"
     db.set_listing_reserved(hit["key"], reserved)
     apply_platform_shipping(hit["key"], shipping_from_page(page, hit["platform"]))
+    new_price = price_from_page(page, hit["platform"])
+    if new_price is not None:
+        db.update_listing_price(hit["key"], new_price, hit.get("currency"))
     if not hit.get("description_full"):
         desc = extract_description_from_page(page, hit["platform"])
         if desc:
@@ -539,17 +545,56 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                     log.warning("Konnte Beschreibung für bestehenden Treffer %s nicht laden: %s", hit["url"], exc)
 
         # eBay: Beschreibung und Ort über die API (Tageskontingent 5000, kein Scraping) – vor der KI-Bewertung
-        ebay_todo = [h for h in db.hits_for_search(search["id"])
+        all_search_hits = db.hits_for_search(search["id"])
+        ebay_todo = [h for h in all_search_hits
                      if h["platform"] == "ebay" and not h.get("description_full") and not h.get("gone_at")
                      and h.get("ai_relevant") != 0][:EBAY_DETAILS_PER_SEARCH]
+        checked_ebay: set[str] = set()
+        refreshed_any = False
         if ebay_todo and not any(b.startswith("ebay") for b in blocked):
             try:
                 for hit in ebay_todo:
                     check_listing(adapters, hit)
+                    checked_ebay.add(hit["key"])
+                    refreshed_any = True
             except BlockedError:
                 blocked.add("ebay")
             except Exception as exc:
                 log.warning("eBay-Details nicht ladbar: %s", exc)
+
+        # Offene Auktionen bei jedem Scan auf aktuellen Gebotspreis / Laufzeit prüfen (falls nicht eben schon in returned)
+        enabled_adapters = {s["adapter"] for s in sources}
+        if not any(b.startswith("ebay") for b in blocked):
+            ebay_auctions = [h for h in all_search_hits
+                             if h["platform"] == "ebay" and h.get("auction") and not h.get("gone_at")
+                             and not h.get("hidden") and h.get("ai_relevant") != 0
+                             and h["key"] not in returned and h["key"] not in checked_ebay][:25]
+            for hit in ebay_auctions:
+                try:
+                    check_listing(adapters, hit)
+                    refreshed_any = True
+                except BlockedError:
+                    blocked.add("ebay")
+                    break
+                except Exception as exc:
+                    log.warning("eBay-Auktion %s nicht aktualisierbar: %s", hit["url"], exc)
+
+        ext_auctions = [h for h in all_search_hits
+                        if h["platform"] not in ("ricardo", "ebay") and h["platform"] in enabled_adapters
+                        and not h.get("gone_at") and not h.get("hidden") and h.get("ai_relevant") != 0
+                        and (h.get("auction") or bidding(h)) and h["key"] not in returned][:10]
+        for hit in ext_auctions:
+            if hit["platform"] in blocked:
+                continue
+            try:
+                time.sleep(random.uniform(1.5, 3.0))
+                check_listing(adapters, hit)
+                refreshed_any = True
+            except BlockedError as exc:
+                blocked.add(hit["platform"])
+                db.mark_platform_blocked(hit["platform"], exc.retry_after)
+            except Exception as exc:
+                log.warning("Auktion %s nicht aktualisierbar: %s", hit["url"], exc)
 
         # Die besten Treffer, die nicht mehr in den Suchergebnissen auftauchen, direkt prüfen:
         # Nur Seite 1 wird abgefragt, «nicht gesehen» heisst also nicht «verkauft».
@@ -570,12 +615,16 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                     time.sleep(random.uniform(2, 4))
                 if check_listing(adapters, hit) != "ok":
                     log.info("Inserat nicht mehr zu haben: %s", hit["url"])
+                refreshed_any = True
             except BlockedError as exc:
                 blocked.add(hit["platform"])
                 if hit["platform"] != "ebay":  # eBay-Tageslimit: Quellen heissen ebay:EBAY_xx, Suche läuft separat
                     db.mark_platform_blocked(hit["platform"], exc.retry_after)
             except Exception as exc:
                 log.warning("Verfügbarkeit von %s nicht prüfbar: %s", hit["url"], exc)
+
+        if refreshed_any:
+            scoring.rescore_search(search["id"])
 
         # Automatische KI-Auswertung der neuen Treffer durchführen, falls Gemini API Key hinterlegt ist
         if cfg.get("ai", {}).get("gemini_api_key"):

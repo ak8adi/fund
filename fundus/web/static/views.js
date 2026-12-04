@@ -26,7 +26,17 @@ window.FundusViews = (function () {
     const O = D.offers, S = D.search, SID = S.id;
     // Laufende Auktionen ohne Sofortkauf (o.bidding): das Gebot ist kein Preis – eigener Bereich, aber im Vergleich sichtbar
     const front = O.filter(o => o.front), rest = O.filter(o => !o.front && !o.ko && !o.bidding), ko = O.filter(o => o.ko);
-    const bids = O.filter(o => o.bid_pay != null && !o.ko).sort((a, b) => (a.ends_at || '9').localeCompare(b.ends_at || '9'));
+    const bidRatio = o => o.bid_ratio ?? (o.value && o.bid_pay ? Math.round((o.value / o.bid_pay) * 100) / 100 : null);
+    const cmpAucBest = (a, b) => {
+      const ar = bidRatio(a), br = bidRatio(b);
+      if ((ar == null) !== (br == null)) return ar == null ? 1 : -1;
+      if (ar != null && br != null && br !== ar) return br - ar;
+      if ((a.bid_pay ?? 1e9) !== (b.bid_pay ?? 1e9)) return (a.bid_pay ?? 1e9) - (b.bid_pay ?? 1e9);
+      return (a.ends_at || '9').localeCompare(b.ends_at || '9');
+    };
+    const cmpAucEnd = (a, b) => (a.ends_at || '9').localeCompare(b.ends_at || '9');
+    const bids = O.filter(o => o.bid_pay != null && !o.ko).sort(cmpAucBest);
+    let aucSort = 'best';
     const left = iso => {
       if (!iso) return '';
       const s = (new Date(iso) - Date.now()) / 1000;
@@ -96,6 +106,26 @@ window.FundusViews = (function () {
         </div>`;
     }
 
+    async function toggleFavorite(key) {
+      const r = await fetch(`/search/${SID}/favorite`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({key}),
+      }).then(x => x.json());
+      if (!r.ok) return;
+      const on = !!r.favorite;
+      O.forEach(o => { if (o.key === key) o.favorite = on; });
+      if (discoverCache) discoverCache.forEach(o => { if (o.key === key) o.favorite = on; });
+      document.querySelectorAll('.vw .fav-btn').forEach(btn => {
+        if (btn.dataset.key !== key) return;
+        btn.classList.toggle('on', on);
+        btn.textContent = on ? '♥' : '♡';
+        btn.closest('.card2, .row.auc')?.classList.toggle('is-fav', on);
+      });
+      renderFavs();
+      if (window.fundusToast) window.fundusToast(on ? 'Als Favorit gemerkt' : 'Aus Favoriten entfernt');
+    }
+
     function bindCardActions(container, onReload) {
       if (!container) return;
       container.querySelectorAll('.x').forEach(b => b.addEventListener('click', async () => {
@@ -105,22 +135,7 @@ window.FundusViews = (function () {
         if (onReload) onReload(b.dataset.key);
         else location.reload();
       }));
-      container.querySelectorAll('.fav-btn').forEach(b => b.addEventListener('click', async () => {
-        const key = b.dataset.key;
-        const r = await fetch(`/search/${SID}/favorite`, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({key}),
-        }).then(x => x.json());
-        if (!r.ok) return;
-        O.forEach(o => { if (o.key === key) o.favorite = !!r.favorite; });
-        if (discoverCache) discoverCache.forEach(o => { if (o.key === key) o.favorite = !!r.favorite; });
-        renderFavs();
-        b.classList.toggle('on', !!r.favorite);
-        b.textContent = r.favorite ? '♥' : '♡';
-        b.closest('.card2')?.classList.toggle('is-fav', !!r.favorite);
-        if (window.fundusToast) window.fundusToast(r.favorite ? 'Als Favorit gemerkt' : 'Aus Favoriten entfernt');
-      }));
+      container.querySelectorAll('.fav-btn').forEach(b => b.addEventListener('click', () => toggleFavorite(b.dataset.key)));
     }
 
     function renderFavs() {
@@ -145,18 +160,42 @@ window.FundusViews = (function () {
     if ($('vw-rows')) $('vw-rows').innerHTML = rest.length ? '<h2 style="margin:18px 0 4px">Knapp dahinter</h2>' + rest.slice(0, 6).map(o => `
       <a class="row" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b>${chf(o.pay)}</b><span>${esc(o.title)}${o.auction ? ' <span class="auction-tag mini">🔨 Auktion</span>' : ''}</span>` +
       `<span class="muted c4">${esc(o.cond)}${o.year ? ' · ' + o.year : ''}</span><span class="muted c5">${age(o.age_h)}</span></a>`).join('') : '';
-    if ($('vw-auctions')) {
+    function renderAuctions() {
+      const box = $('vw-auctions');
+      if (!box) return;
+      if (!bids.length) { box.innerHTML = ''; return; }
       const cheapest = O.filter(o => !o.ko && !o.bidding).sort((a, b) => a.pay - b.pay)[0];
       const best = front.slice().sort((a, b) => (b.ratio || 0) - (a.ratio || 0))[0];
       const context = [cheapest && `günstigster Festpreis ${chf(cheapest.pay)}`, best && best !== cheapest && `bestes Angebot ${chf(best.pay)}`].filter(Boolean).join(' · ');
-      $('vw-auctions').innerHTML = bids.length ? `<h2 style="margin:18px 0 2px" title="Das Gebot ist ein Zwischenstand, kein Preis. Eine Stunde vor Ablauf prüft fundus nochmals und meldet sich, wenn es sich noch lohnt.">Auktionen <span class="muted small">· ${bids.length}${context ? ' · ' + esc(context) : ''}</span></h2>` +
-        bids.map(o => `
-        <a class="row auc${o.under ? ' under' : ''}" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b title="aktuelles Gebot">${chf(o.bid_chf)}</b>` +
-        `<span>${esc(o.title)}<br><span class="muted">🔨 <b>${o.ends_at ? esc(left(o.ends_at)) : 'Externe Auktion'}</b> · beim Gebot ${chf(o.bid_pay)} bis zu dir · ${o.bidding ? '' : 'Sofortkauf ' + chf(o.pay) + ' · '}${o.bids != null ? o.bids + (o.bids === 1 ? ' Gebot' : ' Gebote') + ' · ' : ''}${esc(o.cond)}${o.year ? ' · ' + o.year : ''} · ${esc(o.platform)}` +
-        `</span></span>` +
-        `<span class="c4 lim">${o.limit == null ? '<span class="muted">Wert noch offen</span>' : o.under ? 'lohnt sich bis<br><b>' + chf(o.limit) + '</b> Gebot' : '<span class="muted">Gebot schon über<br>dem Wert (' + chf(o.limit) + ')</span>'}</span>` +
-        `<span class="c5 end" title="${esc(ends(o.ends_at))}">${o.ends_at ? `${esc(left(o.ends_at))}<br><span class="muted">${esc(ends(o.ends_at))}</span>` : '<span class="muted">Auktion (Ende offen)</span>'}</span></a>`).join('') : '';
+      const list = bids.slice().sort(aucSort === 'end' ? cmpAucEnd : cmpAucBest);
+      box.innerHTML = `
+        <div class="auc-head">
+          <h2 title="Das Gebot ist ein Zwischenstand, kein Preis. Eine Stunde vor Ablauf prüft fundus nochmals und meldet sich, wenn es sich noch lohnt.">Auktionen <span class="muted small">· ${list.length}${context ? ' · ' + esc(context) : ''}</span></h2>
+          <div class="auc-sort" role="group" aria-label="Auktionen sortieren">
+            <button type="button" data-asort="best" class="${aucSort === 'best' ? 'on' : ''}">Bestes Angebot</button>
+            <button type="button" data-asort="end" class="${aucSort === 'end' ? 'on' : ''}">Endet bald</button>
+          </div>
+        </div>` +
+        list.map(o => {
+          const r = bidRatio(o);
+          const ratioTag = r != null ? ` <span class="auc-ratio" title="Wert ÷ Gebotspreis">×${r.toFixed(1)}</span>` : '';
+          return `
+          <div class="row auc${o.under ? ' under' : ''}${o.favorite ? ' is-fav' : ''}">
+            <a class="row-link" href="${go(o)}" target="_blank" rel="noopener">${img(o)}<b title="aktuelles Gebot">${chf(o.bid_chf)}</b>` +
+            `<span>${esc(o.title)}<br><span class="muted">🔨 <b>${o.ends_at ? esc(left(o.ends_at)) : 'Externe Auktion'}</b> · beim Gebot ${chf(o.bid_pay)} bis zu dir · ${o.bidding ? '' : 'Sofortkauf ' + chf(o.pay) + ' · '}${o.bids != null ? o.bids + (o.bids === 1 ? ' Gebot' : ' Gebote') + ' · ' : ''}${esc(o.cond)}${o.year ? ' · ' + o.year : ''} · ${esc(o.platform)}` +
+            `</span></span>` +
+            `<span class="c4 lim">${o.limit == null ? '<span class="muted">Wert noch offen</span>' : o.under ? 'lohnt sich bis<br><b>' + chf(o.limit) + '</b> Gebot' + ratioTag : '<span class="muted">Gebot schon über<br>dem Wert (' + chf(o.limit) + ')</span>'}</span>` +
+            `<span class="c5 end" title="${esc(ends(o.ends_at))}">${o.ends_at ? `${esc(left(o.ends_at))}<br><span class="muted">${esc(ends(o.ends_at))}</span>` : '<span class="muted">Auktion (Ende offen)</span>'}</span></a>` +
+            `<button type="button" class="fav-btn row-fav${o.favorite ? ' on' : ''}" title="Merken" aria-label="Merken" data-key="${esc(o.key)}">${o.favorite ? '♥' : '♡'}</button>` +
+          `</div>`;
+        }).join('');
+      box.querySelectorAll('[data-asort]').forEach(b => b.addEventListener('click', () => {
+        aucSort = b.dataset.asort;
+        renderAuctions();
+      }));
+      box.querySelectorAll('.fav-btn').forEach(b => b.addEventListener('click', () => toggleFavorite(b.dataset.key)));
     }
+    renderAuctions();
     if ($('vw-ko')) {
       const kos = D.ko_summary || {};
       if (!D.ko_summary) ko.forEach(o => kos[o.ko] = (kos[o.ko] || 0) + 1);

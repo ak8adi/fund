@@ -367,6 +367,7 @@ def _build(search_id: int) -> dict:
             "location": h.get("location"), "pay": round(pay), "price": h.get("price"), "currency": h.get("currency"),
             "value": round(value) if value else None,
             "ratio": round(value / pay, 2) if value and not open_bid else None,
+            "bid_ratio": round(value / bid_pay, 2) if value and bid_pay else None,
             # Auktion: bid_pay = Endpreis beim aktuellen Gebot, limit = höchstes lohnendes Gebot (CHF), under = Gebot
             # noch unter dem Wert. bidding = reine Auktion: dann ist auch pay nur dieser Zwischenstand. Mit Sofortkauf
             # ist pay der Sofortpreis, das Inserat steht in der normalen Rangliste UND im Auktions-Bereich.
@@ -400,7 +401,14 @@ def _build(search_id: int) -> dict:
     timeline, week = _timeline(search, hits, now)
 
     pays = [o["pay"] for o in offers if not o["bidding"]]
-    auctions = sorted((o for o in offers if o["bid_pay"] and not o["ko"]), key=lambda o: o["ends_at"] or "9")
+    def _auction_rank(o: dict) -> tuple:
+        return (
+            o["bid_ratio"] is None,
+            -(o["bid_ratio"] or 0.0),
+            o["bid_pay"] if o["bid_pay"] is not None else float("inf"),
+            o["ends_at"] or "9",
+        )
+    auctions = sorted((o for o in offers if o["bid_pay"] and not o["ko"]), key=_auction_rank)
     return {
         "search": {"id": search_id, "query": search.get("query"), "market": market, "new_price": new_price,
                    "reference": round(reference) if reference else None, "typical_year": year,

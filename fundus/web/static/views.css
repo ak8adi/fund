@@ -146,9 +146,20 @@
 }
 .vw .row:hover { background: var(--surface); }
 .vw .row img, .vw .row .noimg { width: 44px; height: 33px; object-fit: cover; border-radius: 6px; background: var(--surface-2); }
-.vw .row.auc { grid-template-columns: 44px 76px 1fr 120px 118px; align-items: start; }
+.vw .row.auc { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 10px; }
+.vw .row.auc:hover { background: var(--surface); }
+.vw .row.auc.is-fav { background: color-mix(in srgb, var(--warn) 6%, var(--surface)); }
+.vw .row.auc > .row-link { flex: 1; min-width: 0; display: grid; grid-template-columns: 44px 76px 1fr 120px 118px; gap: 10px; align-items: start; text-decoration: none; color: inherit; padding: 2px; }
 .vw .row.auc .lim, .vw .row.auc .end { text-align: right; line-height: 1.25; }
 .vw .row.auc.under .lim b { color: var(--tier-s); }
+.vw .row.auc .row-fav { width: 30px; height: 30px; min-height: 0 !important; padding: 0; border-radius: 50%; border: 0; background: var(--surface-2); color: var(--muted); font-size: 14px; cursor: pointer; display: grid; place-items: center; flex: none; }
+.vw .row.auc .row-fav.on { background: var(--warn); color: #fff; }
+.auc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 18px 0 6px; }
+.auc-head h2 { margin: 0; }
+.auc-sort { display: inline-flex; gap: 3px; padding: 3px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); }
+.auc-sort button { font: inherit; font-size: 12px; font-weight: 600; padding: 4px 11px; min-height: 0 !important; border: 0; border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; }
+.auc-sort button.on { background: var(--surface); color: var(--ink); }
+.auc-ratio { display: inline-block; margin-left: 4px; font-size: 11px; font-weight: 700; color: var(--tier-s); background: color-mix(in srgb, var(--tier-s) 12%, transparent); padding: 0 5px; border-radius: 999px; }
 .vw .ko-line { margin: 8px 0 0; }
 
 /* Ausklappbare Bereiche und Analytics-Abschnitte */
@@ -294,7 +305,9 @@
 @media (max-width: 760px) {
   .vw .lanes { grid-template-columns: 1fr; }
   .vw .row { grid-template-columns: 44px 70px 1fr; } .vw .row .c4, .vw .row .c5 { display: none; }
-  .vw .row.auc { grid-template-columns: 44px 64px 1fr 92px; } .vw .row.auc .c4 { display: block; font-size: 12px; }
+  .vw .row.auc { display: flex; }
+  .vw .row.auc > .row-link { grid-template-columns: 44px 64px 1fr 88px; }
+  .vw .row.auc > .row-link .c4 { display: block; font-size: 12px; }
 }
 @media (min-width: 761px) {
   .ov-strip > * { flex-basis: 158px; }

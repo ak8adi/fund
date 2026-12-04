@@ -423,6 +423,46 @@ def shipping_from_page(page: str, platform: str) -> str | None:
     return None
 
 
+def price_from_page(page: str, platform: str) -> float | None:
+    """Aktueller Preis aus einer geladenen Inserat-Detailseite (nur bei eindeutigem Feld)."""
+    if platform == "willhaben":
+        for blob in json_blobs(page):
+            for d in walk(blob):
+                ad = d.get("advertDetails")
+                if not isinstance(ad, dict):
+                    continue
+                attrs = (ad.get("attributes") or {}).get("attribute")
+                if not isinstance(attrs, list):
+                    continue
+                for a in attrs:
+                    if isinstance(a, dict) and a.get("name") == "PRICE" and a.get("values"):
+                        p, _ = parse_price(a["values"][0])
+                        if p and p > 0:
+                            return p
+        return None
+    if platform == "kleinanzeigen":
+        for pat in (r'<meta[^>]+itemprop="price"[^>]+content="([^"]+)"', r'id="viewad-price"[^>]*>([^<]+)<'):
+            m = re.search(pat, page, re.I)
+            if m:
+                p, _ = parse_price(m.group(1))
+                if p and p > 0:
+                    return p
+        return None
+    if platform in ("blocket", "tutti", "anibis"):
+        for blob in json_blobs(page):
+            for d in walk(blob):
+                offers = d.get("offers")
+                if d.get("@type") == "Product" and isinstance(offers, (dict, list)):
+                    p, _ = parse_price(offers)
+                    if p and p > 0:
+                        return p
+                if platform == "blocket" and isinstance(d.get("price"), dict) and "amount" in d["price"]:
+                    p, _ = parse_price(d["price"])
+                    if p and p > 0:
+                        return p
+    return None
+
+
 _GALLERY = {  # Bild-CDN der Plattform; auf der Seite stehen auch Bilder anderer Inserate, darum eng gefasst
     "kleinanzeigen": r'https://img\.kleinanzeigen\.de/api/v1/prod-ads/images/[0-9a-f]{2}/[0-9a-f-]{36}',
     "tutti": r'https://c\.tutti\.ch/big/\d+\.jpg',

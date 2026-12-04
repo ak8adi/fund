@@ -114,7 +114,7 @@ class EbayAdapter(Adapter):
             timeout=25,
         )
         if resp.status_code == 404:
-            return {"description": None, "location": None, "gone": True, "bid_price": None, "bids": None, "ends_at": None}
+            return {"description": None, "location": None, "gone": True, "bid_price": None, "bids": None, "ends_at": None, "price": None}
         if resp.status_code == 429:
             raise BlockedError("eBay-Tageslimit erreicht")
         if resp.status_code != 200:
@@ -128,9 +128,11 @@ class EbayAdapter(Adapter):
         loc = d.get("itemLocation") or {}
         ended = d.get("itemEndDate") and parse_date(d["itemEndDate"]) and parse_date(d["itemEndDate"]).timestamp() < time.time()
         bid = (d.get("currentBidPrice") or {}).get("value")
+        price_val = (d.get("price") or d.get("currentBidPrice") or {}).get("value")
         end = parse_date(d["itemEndDate"]) if d.get("itemEndDate") else None
         return {"bid_price": float(bid) if bid else None, "bids": d.get("bidCount"),
                 "ends_at": end.isoformat() if end else None,
+                "price": float(price_val) if price_val else None,
                 "description": text[:6000] or None,
                 "location": " ".join(p for p in (loc.get("postalCode"), loc.get("city")) if p) or None,
                 "gone": bool(ended) or d.get("estimatedAvailabilities", [{}])[0].get("estimatedAvailabilityStatus") == "OUT_OF_STOCK"}
