@@ -126,3 +126,39 @@ def test_mcp_http_and_stdio_subprocess(tmp_path):
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
     assert len(lines) == 2 and lines[0]["id"] == 1 and lines[1]["id"] == 2
     assert not lines[1]["result"]["isError"]
+
+
+def test_mcp_eager_runner_spec_fields_and_live_forward(monkeypatch):
+    assert hasattr(mcp_server, "runner")
+
+    sid = db.save_search({"query": "MacBook Pro 16"})
+    for i, p in enumerate((750, 900, 1000)):
+        l = Listing(platform="tutti", external_id=f"sp{i}", title=f"MacBook Pro 16 {i}", url=f"https://www.tutti.ch/de/vi/{500 + i}", price=p)
+        db.upsert_listing(l, "ok", [])
+        db.add_hit(sid, l.key, False)
+        db.update_hit_ai(sid, l.key, True, "passt", "sehr gut")
+        db.update_hit_valuation(sid, l.key, 1200.0, "M1 Pro · 16GB · 1TB")
+    scoring.rescore_search(sid)
+
+    ov = _call("fund_get_overview")
+    s_ov = next(s for s in ov["searches"] if s["id"] == sid)
+    assert s_ov["top_deals"][0]["spec"] == "M1 Pro · 16GB · 1TB"
+
+    # Mit gesetztem FUNDUS_CONFIG wird nie weitergeleitet
+    req = {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "fund_get_overview", "arguments": {}}}
+    assert mcp_server._forward_to_live_server(req) is None
+
+    # Ohne FUNDUS_CONFIG wird an Live-Server /mcp weitergeleitet
+    monkeypatch.delenv("FUNDUS_CONFIG", raising=False)
+    monkeypatch.setattr(mcp_server, "get_config", lambda: {"web": {"port": 8199}})
+
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"jsonrpc": "2.0", "id": 9, "result": {"content": [], "isError": False}}
+
+    seen = []
+    monkeypatch.setattr(mcp_server.httpx, "post", lambda url, **kw: seen.append(url) or FakeResp())
+    forwarded = mcp_server._forward_to_live_server(req)
+    assert forwarded is not None and forwarded["id"] == 9
+    assert seen == ["http://127.0.0.1:8199/mcp"]

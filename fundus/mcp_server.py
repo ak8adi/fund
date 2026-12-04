@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from . import APP_VERSION_NAME, advisor, ai, archive, area, db, scoring, views
+from . import APP_VERSION_NAME, advisor, ai, archive, area, db, runner, scoring, views
 from .config import get_config
 
 PROTOCOL_VERSION = "2025-03-26"
@@ -20,8 +20,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def _trigger_scan(search_id: int | None = None) -> str:
     """Startet einen Scan bevorzugt über den laufenden Fund-Webserver, sonst direkt im Hintergrund."""
-    from . import runner
-
     if not os.environ.get("FUNDUS_CONFIG"):
         port = int((get_config().get("web") or {}).get("port", 8100))
         url = f"http://127.0.0.1:{port}/search/{search_id}/run" if search_id else f"http://127.0.0.1:{port}/run"
@@ -78,6 +76,9 @@ def _offer_summary(o: dict, hit: dict | None = None, desc_limit: int = 400) -> d
         "ends_at": o.get("ends_at"),
         "ko": o.get("ko"),
         "new": o.get("new"),
+        "spec": o.get("spec"),
+        "fair_est": o.get("fair_est"),
+        "bid_ratio": o.get("bid_ratio"),
         "reason": o.get("reason"),
     }
     if hit:
@@ -92,8 +93,6 @@ def _offer_summary(o: dict, hit: dict | None = None, desc_limit: int = 400) -> d
 
 
 def _tool_get_overview(_args: dict) -> dict:
-    from . import runner
-
     searches = db.list_searches()
     grp_settings = db.all_group_settings()
     out_searches = []
@@ -101,7 +100,7 @@ def _tool_get_overview(_args: dict) -> dict:
         v = views.build(s["id"])
         top = [
             {"key": o["key"], "title": o["title"], "pay_chf": o["pay"], "score": o.get("score"),
-             "tier": o.get("tier"), "cond": o.get("cond"), "year": o.get("year"), "favorite": o.get("favorite")}
+             "tier": o.get("tier"), "cond": o.get("cond"), "year": o.get("year"), "spec": o.get("spec"), "favorite": o.get("favorite")}
             for o in v["offers"] if not o["ko"]
         ][:3]
         mem = db.get_advisor_memory(advisor.scope_key_for_search(s))
@@ -397,8 +396,6 @@ def _tool_trigger_scan(args: dict) -> dict:
 
 
 def _tool_get_status(_args: dict) -> dict:
-    from . import runner
-
     evaluated, total = db.get_ai_progress()
     health = None
     if not os.environ.get("FUNDUS_CONFIG"):
@@ -654,6 +651,24 @@ def handle_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
+def _forward_to_live_server(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """Leitet Live-Tool-Aufrufe über den laufenden Fund-Webserver `/mcp`, damit lange Stdio-Prozesse nie veralten."""
+    if os.environ.get("FUNDUS_CONFIG") or not isinstance(msg, dict):
+        return None
+    if msg.get("method") not in ("tools/call", "tools/list"):
+        return None
+    port = int((get_config().get("web") or {}).get("port", 8100))
+    try:
+        r = httpx.post(f"http://127.0.0.1:{port}/mcp", json=msg, timeout=60.0)
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict) and ("result" in data or "error" in data):
+                return data
+    except Exception:
+        pass
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fund MCP-Server (Stdio JSON-RPC)")
     parser.add_argument("--tool", help="Einzelnes Tool direkt testen und Ergebnis ausgeben")
@@ -681,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
             continue
-        resp = handle_jsonrpc(msg)
+        resp = _forward_to_live_server(msg) or handle_jsonrpc(msg)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
