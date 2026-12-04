@@ -164,8 +164,10 @@ window.FundusViews = (function () {
       const box = $('vw-auctions');
       if (!box) return;
       if (!bids.length) { box.innerHTML = ''; return; }
-      const cheapest = O.filter(o => !o.ko && !o.bidding).sort((a, b) => a.pay - b.pay)[0];
-      const best = front.slice().sort((a, b) => (b.ratio || 0) - (a.ratio || 0))[0];
+      const regularFront = front.filter(o => !o.cheap_risk);
+      const usedPool = regularFront.length ? regularFront : (front.length ? front : O.filter(o => !o.ko && !o.bidding && !o.unverified));
+      const cheapest = (usedPool.length ? usedPool : O.filter(o => !o.ko && !o.bidding)).slice().sort((a, b) => a.pay - b.pay)[0];
+      const best = (regularFront.length ? regularFront : front).slice().sort((a, b) => (b.ratio || 0) - (a.ratio || 0))[0];
       const context = [cheapest && `günstigster Festpreis ${chf(cheapest.pay)}`, best && best !== cheapest && `bestes Angebot ${chf(best.pay)}`].filter(Boolean).join(' · ');
       const list = bids.slice().sort(aucSort === 'end' ? cmpAucEnd : cmpAucBest);
       box.innerHTML = `

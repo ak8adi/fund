@@ -112,6 +112,15 @@ def pareto(offers: list[dict]) -> None:
     _mark_front([o for o in pool if o.get("cheap_risk")])
 
 
+def _cheapest_used(offers: list[dict]) -> dict | None:
+    """Günstigstes passendes Festpreis-Angebot aus demselben Pool wie «Beste Angebote»."""
+    usable = [o for o in offers if not o["ko"] and not o.get("bidding")]
+    front = [o for o in offers if o["front"]]
+    regular_front = [o for o in front if not o.get("cheap_risk")]
+    pool = regular_front or front or [o for o in usable if not o.get("unverified")] or usable
+    return min(pool, key=lambda o: o["pay"]) if pool else None
+
+
 def _missed(hits: list[dict], fx: dict, reference: float | None, year: float | None, new_price: float | None,
             offers: list[dict]) -> dict | None:
     """Was ist schon weg? Günstigstes und bestes (Wert ÷ Preis) verschwundenes Angebot, Median der verschwundenen –
@@ -132,7 +141,7 @@ def _missed(hits: list[dict], fx: dict, reference: float | None, year: float | N
     if not gone:
         return None
     best_now = max((o for o in offers if o["front"]), key=lambda o: o["ratio"] or 0, default=None)
-    cheapest_now = min((o for o in offers if not o["ko"] and not o.get("bidding")), key=lambda o: o["pay"], default=None)
+    cheapest_now = _cheapest_used(offers)
     return {
         "count": len(gone),
         "median": round(statistics.median(o["pay"] for o in gone)),
@@ -218,11 +227,7 @@ def price_head(search: dict, offers: list[dict]) -> dict:
     """Ganz oben in der Suche: günstigstes passendes Gebrauchtangebot und günstigstes lieferbares Neuangebot –
     beide als Endpreis bis zu dir, mit Aufschlüsselung (Preis, Versand, Import)."""
     from . import newprice
-    usable = [o for o in offers if not o["ko"] and not o.get("bidding")]  # ein Gebot ist kein «ab»-Preis
-    front = [o for o in offers if o["front"]]
-    regular_front = [o for o in front if not o.get("cheap_risk")]
-    pool = regular_front or front or [o for o in usable if not o.get("unverified")] or usable
-    used = min(pool, key=lambda o: o["pay"]) if pool else None
+    used = _cheapest_used(offers)
     options = newprice.buy_options(search) if search.get("new_price_offers") else []
     new = newprice.best_new(options, "neu")
     refurb = newprice.best_new(options, "erneuert")
