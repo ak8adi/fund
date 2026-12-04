@@ -1268,6 +1268,32 @@ form.stack label.toggle-sw.mini { width: 38px; height: 22px; }
   border: 1px solid var(--line);
   color: var(--ink);
 }
+.advisor-msg-text { white-space: pre-wrap; }
+.advisor-msg-meta { display: flex; justify-content: flex-end; margin-top: 6px; }
+.advisor-model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.advisor-model-pill.is-pro,
+.advisor-model-badge.is-pro {
+  color: #6d28d9;
+  background: rgba(124, 92, 255, .14);
+  border-color: rgba(124, 92, 255, .32);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .advisor-model-pill.is-pro,
+  :root:not([data-theme="light"]) .advisor-model-badge.is-pro { color: #d8b4fe; background: rgba(167, 139, 250, .2); }
+}
+html[data-theme="dark"] .advisor-model-pill.is-pro,
+html[data-theme="dark"] .advisor-model-badge.is-pro { color: #d8b4fe; background: rgba(167, 139, 250, .2); }
 .advisor-msg.user {
   justify-self: end;
   max-width: 86%;

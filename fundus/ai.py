@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import httpx
 import time
 from datetime import datetime
@@ -22,10 +23,41 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest")
 MODELS_SMART = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-MODELS_PRO = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+MODELS_PRO = ("gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 MODEL_COOLDOWN_SEC = 300.0
 _model_cooldown: dict[str, float] = {}
+_last_model_tls = threading.local()
+
+
+def clear_last_model() -> None:
+    _last_model_tls.model = None
+
+
+def last_model() -> str | None:
+    return getattr(_last_model_tls, "model", None)
+
+
+def model_info(model: str | None) -> dict:
+    """Liefert Anzeigename und Pro-Status zu einer Gemini-Modell-ID."""
+    name = (model or "").strip().removeprefix("models/")
+    if not name:
+        return {"name": "", "label": "", "is_pro": False, "tier": ""}
+    parts = [p for p in name.split("-") if p.lower() not in ("preview", "latest")]
+    is_pro = "pro" in [p.lower() for p in parts]
+    low = name.lower()
+    tier = "Pro" if is_pro else ("Lite" if "lite" in low else ("Flash" if "flash" in low else "KI"))
+    tokens: list[str] = []
+    i = 0
+    while i < len(parts):
+        p = parts[i]
+        if p.lower() == "flash" and i + 1 < len(parts) and parts[i + 1].lower() == "lite":
+            tokens.append("Flash-Lite")
+            i += 2
+            continue
+        tokens.append(p.capitalize() if p.isalpha() else p)
+        i += 1
+    return {"name": name, "label": " ".join(tokens), "is_pro": is_pro, "tier": tier}
 
 
 def _advisor_prefs(search: dict | None) -> str:
@@ -142,6 +174,7 @@ def _friendly_gemini_error(exc: Exception | None) -> str:
 def _gemini_json(prompt: str, system_instruction: str, api_key: str,
                  models: tuple[str, ...] = MODELS_FAST,
                  images: list[tuple[str, bytes]] | None = None, timeout: float = 60):
+    clear_last_model()
     parts = [{"text": prompt}] + [{"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}
                                   for mime, data in images or []]
     payload = {
@@ -159,6 +192,7 @@ def _gemini_json(prompt: str, system_instruction: str, api_key: str,
                                   headers=_gemini_headers(api_key), timeout=timeout)
                 resp.raise_for_status()
                 _model_cooldown.pop(model, None)
+                _last_model_tls.model = model
                 text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 return json.loads(text.removeprefix("```json").removeprefix("```").removesuffix("```").strip())
             except Exception as exc:

@@ -286,3 +286,61 @@ def test_setup_no_blue_dot_and_pot_style_updater():
         assert 'id="browser-apk-row"' not in settings_html
         assert settings_html.index("window.fundusIsDark =") < settings_html.index("window.fundusIsDark()")
         assert settings_html.index("window.fundusToast =") < settings_html.index("const hasNativeUpdater")
+
+
+def test_model_info_and_advisor_persists_model_badge(monkeypatch):
+    assert ai.model_info("gemini-3.1-pro-preview") == {
+        "name": "gemini-3.1-pro-preview",
+        "label": "Gemini 3.1 Pro",
+        "is_pro": True,
+        "tier": "Pro",
+    }
+    assert ai.model_info("gemini-3.5-flash") == {
+        "name": "gemini-3.5-flash",
+        "label": "Gemini 3.5 Flash",
+        "is_pro": False,
+        "tier": "Flash",
+    }
+    assert ai.model_info("gemini-3.5-flash-lite") == {
+        "name": "gemini-3.5-flash-lite",
+        "label": "Gemini 3.5 Flash-Lite",
+        "is_pro": False,
+        "tier": "Lite",
+    }
+
+    get_config()["ai"]["gemini_api_key"] = "test-key"
+    sid = db.save_search({"query": "Duotone Trust Bar"})
+    l = Listing(platform="tutti", external_id="m1", title="Trust Bar 2024", url="https://www.tutti.ch/de/vi/9001", price=280)
+    db.upsert_listing(l, "ok", [])
+    db.add_hit(sid, l.key, False)
+    db.update_hit_ai(sid, l.key, True, "Top", "sehr gut", "ja")
+    scoring.rescore_search(sid)
+
+    seq = iter(["gemini-3.5-flash", "gemini-3.1-pro-preview"])
+
+    def fake_gemini(prompt, sys_inst, key, models=None, **kw):
+        ai._last_model_tls.model = next(seq)
+        return {
+            "briefing": "Solides Angebot.",
+            "reply": "Mit Pro tief geprüft.",
+            "questions": [],
+            "preferences": "",
+            "summary": "Ok",
+        }
+
+    monkeypatch.setattr(ai, "_gemini_json", fake_gemini)
+    with TestClient(webapp.app) as client:
+        r1 = client.post(f"/api/advisor/s:{sid}/briefing").json()
+        assert r1["model"]["name"] == "gemini-3.5-flash"
+        assert r1["model"]["is_pro"] is False
+        assert r1["messages"][-1]["model_label"] == "Gemini 3.5 Flash"
+
+        r2 = client.post(f"/api/advisor/s:{sid}/chat", json={"message": "Details bitte"}).json()
+        assert r2["model"]["name"] == "gemini-3.1-pro-preview"
+        assert r2["model"]["is_pro"] is True
+        assert r2["messages"][-1]["model_label"] == "Gemini 3.1 Pro"
+        assert r2["messages"][-1]["model_is_pro"] is True
+
+        html = client.get(f"/search/{sid}").text
+        assert "★ Pro · Gemini 3.1 Pro" in html
+        assert "Gemini 3.5 Flash · kein Pro" in html

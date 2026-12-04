@@ -1,5 +1,9 @@
 {# Wiederverwendbarer KI-Berater (Gruppe oder Einzelsuche): Tages-Briefing, Check-Fragen, Aktionen & Chat #}
 {% if cfg and cfg.ai and cfg.ai.gemini_api_key and advisor_scope %}
+{% set ns = namespace(last_m=none) %}
+{% for m in (advisor_messages or []) %}
+  {% if m.role != 'user' and m.model_label %}{% set ns.last_m = m %}{% endif %}
+{% endfor %}
 <section class="card ai-card ai-advisor-card" data-advisor-scope="{{ advisor_scope }}">
   <div class="advisor-head">
     <span class="ai-filter-title">
@@ -7,7 +11,11 @@
         <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/>
       </svg>
       KI-Berater
-      <span class="ai-badge">KI</span>
+      <span class="ai-badge advisor-model-badge{{ ' is-pro' if ns.last_m and ns.last_m.model_is_pro }}" data-model-badge>
+        {% if ns.last_m and ns.last_m.model_label -%}
+          {{ '★ Pro · ' if ns.last_m.model_is_pro else '' }}{{ ns.last_m.model_label }}{{ '' if ns.last_m.model_is_pro else ' · kein Pro' }}
+        {%- else -%}KI{%- endif %}
+      </span>
     </span>
     <div class="advisor-head-actions">
       <button type="button" class="btn small ghost advisor-analyze">↻ Analysieren</button>
@@ -18,7 +26,18 @@
     <div class="advisor-msgs">
       {% if advisor_messages %}
         {% for m in advisor_messages[-8:] %}
-          <div class="advisor-msg {{ m.role }}">{{ m.content }}</div>
+          {% if m.role == 'user' %}
+            <div class="advisor-msg user">{{ m.content }}</div>
+          {% else %}
+            <div class="advisor-msg assistant">
+              <div class="advisor-msg-text">{{ m.content }}</div>
+              {% if m.model_label %}
+              <div class="advisor-msg-meta">
+                <span class="advisor-model-pill{{ ' is-pro' if m.model_is_pro }}">{{ '★ Pro · ' if m.model_is_pro else '' }}{{ m.model_label }}{{ '' if m.model_is_pro else ' · kein Pro' }}</span>
+              </div>
+              {% endif %}
+            </div>
+          {% endif %}
         {% endfor %}
       {% else %}
         <p class="muted small advisor-empty">Noch keine Analyse. Tippe auf «Analysieren» oder stell direkt eine Frage.</p>

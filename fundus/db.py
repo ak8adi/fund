@@ -340,7 +340,11 @@ def init_db() -> None:
                          role TEXT NOT NULL,
                          content TEXT NOT NULL,
                          questions_json TEXT,
+                         model TEXT,
                          created_at TEXT NOT NULL)""")
+        msg_cols = {r["name"] for r in c.execute("PRAGMA table_info(advisor_messages)")}
+        if "model" not in msg_cols:
+            c.execute("ALTER TABLE advisor_messages ADD COLUMN model TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS advisor_msg_scope ON advisor_messages(scope_key, id)")
 
 
@@ -1349,9 +1353,11 @@ def move_advisor_scope(old_scope: str, new_scope: str) -> None:
 
 
 def list_advisor_messages(scope_key: str, limit: int = 30) -> list[dict]:
+    from . import ai
+
     with connect() as c:
         rows = c.execute(
-            """SELECT id, role, content, questions_json, created_at
+            """SELECT id, role, content, questions_json, model, created_at
                FROM advisor_messages WHERE scope_key = ? ORDER BY id DESC LIMIT ?""",
             (scope_key, limit),
         ).fetchall()
@@ -1362,15 +1368,20 @@ def list_advisor_messages(scope_key: str, limit: int = 30) -> list[dict]:
             d["questions"] = json.loads(d.pop("questions_json") or "[]")
         except Exception:
             d["questions"] = []
+        info = ai.model_info(d.get("model"))
+        d["model"] = info["name"] or None
+        d["model_label"] = info["label"]
+        d["model_is_pro"] = info["is_pro"]
+        d["model_tier"] = info["tier"]
         out.append(d)
     return out
 
 
-def add_advisor_message(scope_key: str, role: str, content: str, questions: list | None = None) -> int:
+def add_advisor_message(scope_key: str, role: str, content: str, questions: list | None = None, model: str | None = None) -> int:
     with connect() as c:
         return int(c.execute(
-            "INSERT INTO advisor_messages (scope_key, role, content, questions_json, created_at) VALUES (?,?,?,?,?)",
-            (scope_key, role, content.strip(), json.dumps(questions or [], ensure_ascii=False), now()),
+            "INSERT INTO advisor_messages (scope_key, role, content, questions_json, model, created_at) VALUES (?,?,?,?,?,?)",
+            (scope_key, role, content.strip(), json.dumps(questions or [], ensure_ascii=False), model, now()),
         ).lastrowid)
 
 

@@ -421,18 +421,29 @@ def dismiss_action(scope_key: str, action_id: str) -> dict:
     }
 
 
+def _latest_message_model(messages: list[dict]) -> dict:
+    for m in reversed(messages):
+        if m.get("role") != "user" and m.get("model"):
+            return ai.model_info(m.get("model"))
+    return ai.model_info(None)
+
+
 def run_briefing(scope_key: str, force: bool = False) -> dict:
     mem = db.get_advisor_memory(scope_key)
     if not force and _fresh_enough(mem.get("last_briefing_at")) and mem.get("last_briefing"):
-        return {"memory": mem, "messages": db.list_advisor_messages(scope_key)}
+        msgs = db.list_advisor_messages(scope_key)
+        return {"memory": mem, "messages": msgs, "model": _latest_message_model(msgs)}
 
     api_key = (get_config().get("ai") or {}).get("gemini_api_key")
     ctx = build_context(scope_key)
     if not api_key or not ctx:
-        return {"memory": mem, "messages": db.list_advisor_messages(scope_key)}
+        msgs = db.list_advisor_messages(scope_key)
+        return {"memory": mem, "messages": msgs, "model": _latest_message_model(msgs)}
 
     _, searches = searches_for_scope(scope_key)
+    ai.clear_last_model()
     data = ai._gemini_json(ctx, BRIEFING_SYSTEM, api_key, models=ai.MODELS_PRO, timeout=90)
+    used_model = ai.last_model()
     if not isinstance(data, dict):
         data = {}
     briefing = str(data.get("briefing") or "").strip()
@@ -450,8 +461,13 @@ def run_briefing(scope_key: str, force: bool = False) -> dict:
             last_actions=actions,
             touch_briefing=True,
         )
-        db.add_advisor_message(scope_key, "assistant", briefing, questions)
-    return {"memory": db.get_advisor_memory(scope_key), "messages": db.list_advisor_messages(scope_key)}
+        db.add_advisor_message(scope_key, "assistant", briefing, questions, model=used_model)
+    msgs = db.list_advisor_messages(scope_key)
+    return {
+        "memory": db.get_advisor_memory(scope_key),
+        "messages": msgs,
+        "model": ai.model_info(used_model) if used_model else _latest_message_model(msgs),
+    }
 
 
 def chat(scope_key: str, user_message: str, question: str = "") -> dict:
@@ -459,13 +475,15 @@ def chat(scope_key: str, user_message: str, question: str = "") -> dict:
     q_ctx = (question or "").strip()[:200]
     mem = db.get_advisor_memory(scope_key)
     if not msg:
-        return {"memory": mem, "messages": db.list_advisor_messages(scope_key)}
+        msgs = db.list_advisor_messages(scope_key)
+        return {"memory": mem, "messages": msgs, "model": _latest_message_model(msgs)}
 
     db.add_advisor_message(scope_key, "user", msg)
     api_key = (get_config().get("ai") or {}).get("gemini_api_key")
     ctx = build_context(scope_key)
     if not api_key or not ctx:
-        return {"memory": mem, "messages": db.list_advisor_messages(scope_key)}
+        msgs = db.list_advisor_messages(scope_key)
+        return {"memory": mem, "messages": msgs, "model": _latest_message_model(msgs)}
 
     _, searches = searches_for_scope(scope_key)
     history = db.list_advisor_messages(scope_key, limit=10)
@@ -473,7 +491,9 @@ def chat(scope_key: str, user_message: str, question: str = "") -> dict:
     if q_ctx and history_payload and history_payload[-1]["role"] == "user":
         history_payload[-1]["content"] = f"Antwort auf Rückfrage «{q_ctx}»: {msg}"
     prompt = f"{ctx}\n\nBisheriger Berater-Chat:\n" + json.dumps(history_payload, ensure_ascii=False)
+    ai.clear_last_model()
     data = ai._gemini_json(prompt, CHAT_SYSTEM, api_key, models=ai.MODELS_PRO, timeout=90)
+    used_model = ai.last_model()
     if not isinstance(data, dict):
         data = {}
     reply = str(data.get("reply") or "").strip() or "Konnte keine Antwort erzeugen."
@@ -488,8 +508,13 @@ def chat(scope_key: str, user_message: str, question: str = "") -> dict:
         last_questions=questions,
         last_actions=actions,
     )
-    db.add_advisor_message(scope_key, "assistant", reply, questions)
-    return {"memory": db.get_advisor_memory(scope_key), "messages": db.list_advisor_messages(scope_key)}
+    db.add_advisor_message(scope_key, "assistant", reply, questions, model=used_model)
+    msgs = db.list_advisor_messages(scope_key)
+    return {
+        "memory": db.get_advisor_memory(scope_key),
+        "messages": msgs,
+        "model": ai.model_info(used_model) if used_model else _latest_message_model(msgs),
+    }
 
 
 def draft_chat(scope_key: str, user_message: str, question: str = "") -> dict:
@@ -519,7 +544,9 @@ def draft_chat(scope_key: str, user_message: str, question: str = "") -> dict:
         history_payload[-1]["content"] = f"Antwort auf Rückfrage «{q_ctx}»: {msg}"
     prompt = f"{ctx}\n\nGespräch zur neuen Suche:\n" + json.dumps(history_payload, ensure_ascii=False)
 
+    ai.clear_last_model()
     data = ai._gemini_json(prompt, NEW_SEARCH_SYSTEM, api_key, models=ai.MODELS_PRO, timeout=90)
+    used_model = ai.last_model()
     if not isinstance(data, dict):
         data = {}
     reply = str(data.get("reply") or "").strip() or "Verstanden."
@@ -608,13 +635,15 @@ def draft_chat(scope_key: str, user_message: str, question: str = "") -> dict:
         preferences=prefs,
         last_questions=questions,
     )
-    db.add_advisor_message(target_scope, "assistant", reply, questions)
+    db.add_advisor_message(target_scope, "assistant", reply, questions, model=used_model)
     _, active_searches = searches_for_scope(target_scope) if not target_scope.startswith("draft:") else ("", [])
+    msgs = db.list_advisor_messages(target_scope)
     return {
         "scope_key": target_scope,
         "created_searches": [{"id": s["id"], "query": s["query"], "group_name": s.get("group_name")} for s in active_searches],
         "memory": db.get_advisor_memory(target_scope),
-        "messages": db.list_advisor_messages(target_scope),
+        "messages": msgs,
+        "model": ai.model_info(used_model) if used_model else _latest_message_model(msgs),
     }
 
 
