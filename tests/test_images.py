@@ -121,6 +121,8 @@ def test_image_prompt_no_text_bias_and_wrong_model_rejected():
     assert "bisherige_bewertung_aus_dem_text" not in prompt
     assert "97922 Lauda-Königshofen" in prompt
     assert '"platform_shipping": "ja"' in prompt
+    assert "Im Zweifel" in ai.IMAGE_INSTRUCTION
+    assert "im Zweifel" in prompt
 
     ai._store_image_result(search, h, {
         "visual_model": "UPPAbaby Mira",

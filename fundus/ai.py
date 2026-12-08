@@ -507,9 +507,9 @@ def price_text(h: dict) -> str:
 
 IMAGE_INSTRUCTION = """Du siehst die Fotos eines Inserats plus Titel, Beschreibung und Inserat-Fakten. Antworte AUSSCHLIESSLICH mit einem
 gültigen JSON-Objekt mit den Feldern:
-- visual_model: (string) zuerst rein optisch anhand von Bauform, Gestell/Material, Konstruktion, Logos, Etiketten und Details bestimmen, welches Produkt/Modell wirklich auf den Fotos zu sehen ist
+- visual_model: (string) zuerst rein optisch anhand von Bauform, Gestell/Material, Logos und Etiketten benennen, was auf den Fotos sichtbar ist (oder "nicht eindeutig erkennbar" bei Verpackung/OVP, Tasche, Screenshot oder Detailfoto)
 - finding: (string) kurzes, präzises optisches Fazit (max. 14 Wörter): sichtbarer Zustand/Mängel, Stil/Material, Modell/Jahrgang oder Zubehör-Umfang
-- relevant: (boolean) WICHTIG: Verkäufer nutzen oft falsche Markennamen, Verwechslungen oder KI-Texte – verlass dich NIEMALS blind auf Titel oder Beschreibung! Setze zwingend false, wenn die Fotos eine andere Marke, ein anderes Modell, eine andere Bauform/Konstruktion oder nur Zubehör ohne Hauptprodukt zeigen (auch wenn Titel oder Beschreibung das gesuchte Produkt behaupten!); sonst true (Hinweis: Ob die KI-Filterung/Nutzervorgaben erfüllt sind, gehört NUR in req – relevant bleibt true, solange es das gesuchte Produkt ist)
+- relevant: (boolean) NUR false, wenn die Fotos zweifelsfrei einen klaren Widerspruch zum gesuchten Produkt zeigen – z.B. ein klar lesbares anderes Markenlogo, eine offensichtlich komplett andere Bauform/Produktart oder blosses Zubehör ohne Hauptprodukt. Im Zweifel IMMER true (insbesondere bei OVP/Verpackung, verpackter Ware/Tasche, Detailaufnahme, Screenshot, ungünstigem Winkel/Licht oder optisch kaum unterscheidbaren Generationen/Grössen wie MacBook M1 vs. M2, 14" vs. 16" oder Pi im Gehäuse) – bei blossem Verdacht relevant = true lassen und den Hinweis knapp in finding vermerken. (Hinweis: Ob die KI-Filterung/Nutzervorgaben erfüllt sind, gehört NUR in req – relevant bleibt true, solange es das gesuchte Produkt ist)
 - year: (integer oder null) Modelljahr, nur wenn auf den Fotos oder im Text bestimmbar
 - condition: einer von "neu", "neuwertig", "sehr gut", "gut", "gebraucht", "defekt" – nur wenn die Fotos den Zustand
   klar zeigen, sonst null
@@ -538,8 +538,8 @@ def _image_prompt(search: dict, h: dict) -> str:
     custom = (search.get("image_prompt") or "").strip()
     prompt = (
         f"Ich suche: '{search['query']}'.\n"
-        "Prüfe ZUERST unabhängig und kritisch anhand der Fotos (Bauform, Gestell, Material, Logos, Etiketten), "
-        "ob tatsächlich das gesuchte Produkt abgebildet ist – Titel und Beschreibung können falsch oder KI-generiert sein.\n"
+        "Prüfe anhand der Fotos (Bauform, Gestell/Material, Logos, Etiketten), was abgebildet ist; "
+        "setze relevant aber nur bei zweifelsfreiem Widerspruch auf false (im Zweifel drinlassen).\n"
     )
     if custom:
         prompt += f"Zusätzlicher Foto-Fokus: «{custom}»\n"
