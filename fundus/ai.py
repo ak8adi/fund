@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 MODELS_FAST = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest")
-MODELS_SMART = ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+MODELS_SMART = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 MODELS_PRO = ("gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 MODEL_COOLDOWN_SEC = 300.0
@@ -92,7 +92,8 @@ FACTS_INSTRUCTION = """Antworte AUSSCHLIESSLICH mit gültigem JSON: ein Array mi
   Wasserschaden, Tastatur-/Akku-Defekt, iCloud-/MDM-/BIOS-Sperre, «Bastler», «Ersatzteilspender» oder «ungeprüft».
   Wenn description leer ist, schätze condition NIEMALS optimistisch als "gut" oder "sehr gut", ausser der Titel oder
   platform_condition belegt es klar – sonst bleibt condition "unbekannt".
-- shipping: "ja" (Versand angeboten), "nein" (nur Abholung) oder "unbekannt"
+- shipping: "ja" (Versand angeboten), "nein" (nur Abholung) oder "unbekannt".
+  WICHTIG: Ist `platform_shipping` im Inserat gesetzt ("ja" oder "nein"), übernimmt shipping zwingend diesen Plattform-Fakt; `location` ist der verbindliche Standort des Inserats.
 - shipping_cost: (number oder null) Versandkosten, nur wenn im Inserat genannt, in der Währung des Inserats
 - year: (integer oder null) Modelljahr bzw. Kaufjahr, nur wenn im Inserat genannt
 - set_items: (string oder null) wenn das Inserat neben dem gesuchten Produkt noch weitere wertige Teile enthält
@@ -106,7 +107,8 @@ FACTS_INSTRUCTION = """Antworte AUSSCHLIESSLICH mit gültigem JSON: ein Array mi
 - weight_kg: (number) geschätztes Versandgewicht in kg
 - single_price_estimated: (boolean) true, wenn single_price geschätzt und nicht direkt im Text genannt ist
 - req: nur wenn KI-Filterung (freie Nutzervorgaben) gesetzt ist: "ja" (alle harten Vorgaben klar erfüllt),
-  "nein" (mindestens eine harte Vorgabe/Ausschluss klar verletzt) oder "unklar" (wichtige Angabe fehlt im Inserat); sonst null
+  "nein" (mindestens eine harte Vorgabe/Ausschluss klar verletzt) oder "unklar" (wichtige Angabe fehlt im Inserat); sonst null.
+  Standort-/Lieferweg-Vorgaben (z.B. Versandpflicht oder maximaler Abhol-Umkreis) immer anhand von `platform_shipping`, `location` und Text prüfen; verstösst ein reines Abholangebot weit ausserhalb gegen eine solche Vorgabe, zwingend req = "nein" (mit kurzem req_note, z.B. "Nur Abholung in 10119 Prenzlauer Berg").
 - req_note: (string oder null) ganz kurze, präzise Zusammenfassung zu den Vorgaben der KI-Filterung (max. 120 Zeichen),
   z.B. "140 × 80 cm, ausziehbar" oder "nur 120 cm (gesucht 130–150)" oder "Länge fehlt"
 - scam: (boolean) true bei klaren Hinweisen auf Betrug in Beschreibung oder seller_chat, z.B. Vorauskasse per
@@ -285,8 +287,14 @@ def apply_platform_shipping(key: str, flag: str | None, rescore: bool = True) ->
             db.reset_hit_ai(sid, key)
         else:
             db.set_hit_shipping(sid, key, flag)
-            if flag == "nein" and area.rejects_pickup(hit) and hit["ai_relevant"] == 1:
-                db.set_hit_relevant(sid, key, False, db.NO_SHIPPING)
+            if flag == "nein" and hit["ai_relevant"] == 1:
+                if area.rejects_pickup(hit):
+                    db.set_hit_relevant(sid, key, False, db.NO_SHIPPING)
+                elif not hit.get("near_km"):
+                    s = db.get_search(sid)
+                    eff = db.effective_requirements(s) if s else ""
+                    if eff and re.search(r"\b(versand|abholung|umkreis|km)\b", eff, re.I):
+                        db.reset_hit_ai(sid, key)
         changed.add(sid)
     if rescore:
         for sid in changed:
@@ -351,14 +359,26 @@ def evaluate_listings(search_id: int) -> int:
             if desc:
                 db.update_listing_description(h["key"], desc)
                 h["description_full"] = desc
-            apply_platform_shipping(h["key"], shipping_from_page(page, h["platform"]), rescore=False)
+            flag = shipping_from_page(page, h["platform"])
+            apply_platform_shipping(h["key"], flag, rescore=False)
+            if flag in ("ja", "nein"):
+                h["ship_flag"] = flag
         except GoneError:
             db.mark_listing_gone(h["key"])
             h["_gone"] = True
         except Exception as exc:
             log.warning("Konnte Beschreibung für %s nicht laden: %s", h["url"], exc)
 
-    to_evaluate = [h for h in to_evaluate if not h.get("_gone")]
+    remaining = []
+    for h in to_evaluate:
+        if h.get("_gone"):
+            continue
+        if area.rejects_pickup(search) and h.get("ship_flag") == "nein":
+            db.update_hit_ai(search_id, h["key"], False, db.NO_SHIPPING)
+            done += 1
+            continue
+        remaining.append(h)
+    to_evaluate = remaining
     if not to_evaluate:
         if done:
             scoring.rescore_search(search_id)
@@ -368,6 +388,8 @@ def evaluate_listings(search_id: int) -> int:
         "key": h["key"],
         "title": h["title"],
         "price": price_text(h),
+        "location": h.get("location"),
+        "platform_shipping": h.get("ship_flag"),
         "platform_condition": h.get("platform_condition"),
         "description": (h.get("description_full") or "")[:1800],
         "seller_chat": (h.get("seller_chat") or "")[:1000],
@@ -483,10 +505,11 @@ def price_text(h: dict) -> str:
 
 # ---------- Bildanalyse (pro Suche, nur auf Auftrag) ----------
 
-IMAGE_INSTRUCTION = """Du siehst die Fotos eines Inserats plus Titel, Beschreibung und bisherige Text-Auswertung. Antworte AUSSCHLIESSLICH mit einem
+IMAGE_INSTRUCTION = """Du siehst die Fotos eines Inserats plus Titel, Beschreibung und Inserat-Fakten. Antworte AUSSCHLIESSLICH mit einem
 gültigen JSON-Objekt mit den Feldern:
+- visual_model: (string) zuerst rein optisch anhand von Bauform, Gestell/Material, Konstruktion, Logos, Etiketten und Details bestimmen, welches Produkt/Modell wirklich auf den Fotos zu sehen ist
 - finding: (string) kurzes, präzises optisches Fazit (max. 14 Wörter): sichtbarer Zustand/Mängel, Stil/Material, Modell/Jahrgang oder Zubehör-Umfang
-- relevant: (boolean) false NUR, wenn die Fotos klar ein anderes Produkt oder nur Zubehör ohne Hauptprodukt zeigen; sonst true
+- relevant: (boolean) WICHTIG: Verkäufer nutzen oft falsche Markennamen, Verwechslungen oder KI-Texte – verlass dich NIEMALS blind auf Titel oder Beschreibung! Setze zwingend false, wenn die Fotos eine andere Marke, ein anderes Modell, eine andere Bauform/Konstruktion oder nur Zubehör ohne Hauptprodukt zeigen (auch wenn Titel oder Beschreibung das gesuchte Produkt behaupten!); sonst true (Hinweis: Ob die KI-Filterung/Nutzervorgaben erfüllt sind, gehört NUR in req – relevant bleibt true, solange es das gesuchte Produkt ist)
 - year: (integer oder null) Modelljahr, nur wenn auf den Fotos oder im Text bestimmbar
 - condition: einer von "neu", "neuwertig", "sehr gut", "gut", "gebraucht", "defekt" – nur wenn die Fotos den Zustand
   klar zeigen, sonst null
@@ -506,26 +529,30 @@ def _visual_key(search: dict) -> str:
     prefs = _advisor_prefs(search)
     custom = (search.get("image_prompt") or "").strip()
     raw = f"{eff}|{prefs}|{custom}"
-    return "v2:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    return "v3:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
 def _image_prompt(search: dict, h: dict) -> str:
     eff_req = db.effective_requirements(search)
     prefs = _advisor_prefs(search)
     custom = (search.get("image_prompt") or "").strip()
-    prompt = f"Ich suche: '{search['query']}'. Prüfe Text und Fotos gemeinsam.\n"
+    prompt = (
+        f"Ich suche: '{search['query']}'.\n"
+        "Prüfe ZUERST unabhängig und kritisch anhand der Fotos (Bauform, Gestell, Material, Logos, Etiketten), "
+        "ob tatsächlich das gesuchte Produkt abgebildet ist – Titel und Beschreibung können falsch oder KI-generiert sein.\n"
+    )
     if custom:
         prompt += f"Zusätzlicher Foto-Fokus: «{custom}»\n"
     if eff_req:
         prompt += f"KI-Filterung (Nutzervorgaben): «{eff_req}»\n"
     if prefs:
         prompt += f"Gelernte Präferenzen des Nutzers: «{prefs}»\n"
-    facts = {k: h.get(k) for k in ("ai_reason", "ai_condition", "ai_year", "ai_req", "ai_req_note") if h.get(k)}
     return prompt + "Inserat:\n" + json.dumps({
         "title": h["title"],
         "price": f"{h['price']:g} {h.get('currency') or ''}".strip() if h.get("price") else "Preis offen",
+        "location": h.get("location"),
+        "platform_shipping": h.get("ship_flag"),
         "description": (h.get("description_full") or "")[:1200],
-        "bisherige_bewertung_aus_dem_text": facts,
     }, ensure_ascii=False)
 
 
@@ -582,7 +609,8 @@ def _fetch_preview_image(h: dict) -> list[tuple[str, bytes]]:
 def _store_image_result(search: dict, h: dict, r: dict, prompt: str) -> None:
     """Bildbefund über die Text-Bewertung legen: Jahrgang, Zustand und Anforderung können sich ändern,
     ein klar anderes Produkt fliegt raus, eine nur am Text gescheiterte Anforderung kann jetzt erfüllt sein."""
-    finding = str(r.get("finding") or "")[:120] or None
+    visual_model = str(r.get("visual_model") or "").strip()[:100] or None
+    finding = str(r.get("finding") or visual_model or "")[:120] or None
     has_req = bool(db.effective_requirements(search) or _advisor_prefs(search))
     req = r.get("req") if has_req and r.get("req") in ("ja", "nein") else h.get("ai_req")
     req_note = (str(r["req_note"])[:120] if has_req and r.get("req") in ("ja", "nein") and r.get("req_note")
@@ -591,7 +619,8 @@ def _store_image_result(search: dict, h: dict, r: dict, prompt: str) -> None:
     relevant = h.get("ai_relevant") == 1 or (old_reason.startswith(db.REQ_FAILED) and req == "ja")
     reason = str(r.get("reason") or "")[:300] or old_reason
     if r.get("relevant") is False:
-        relevant, reason = False, f"Laut Fotos nicht das gesuchte Produkt – {finding or reason}"
+        detail = finding or reason or visual_model
+        relevant, reason = False, f"Laut Fotos nicht das gesuchte Produkt – {detail}" if detail else "Laut Fotos nicht das gesuchte Produkt"
     elif req == "nein":
         relevant, reason = False, f"{db.REQ_FAILED} ({req_note or finding or 'laut Fotos'})"
     try:
@@ -799,6 +828,8 @@ def reevaluate_single_listing(key: str, search_id: int) -> bool:
         "key": key,
         "title": h["title"],
         "price": f"{h['price']:g} {h.get('currency') or ''}".strip() if h.get("price") else "Preis offen",
+        "location": h.get("location"),
+        "platform_shipping": h.get("ship_flag"),
         "description": (h.get("description_full") or "")[:1800],
         "seller_chat": (h.get("seller_chat") or "")[:1500],
     }

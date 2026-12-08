@@ -113,6 +113,7 @@ def _tool_get_overview(_args: dict) -> dict:
             "exclude": s.get("exclude") or "",
             "min_price": s.get("min_price"),
             "max_price": s.get("max_price"),
+            "require_shipping": bool(s.get("require_shipping")),
             "area_places": area.places_for_search(s, fallback=False),
             "near_km": s.get("near_km"),
             "requirements": s.get("requirements") or "",
@@ -169,6 +170,9 @@ def _tool_get_offers(args: dict) -> dict:
             "exclude": s.get("exclude") or "",
             "min_price": s.get("min_price"),
             "max_price": s.get("max_price"),
+            "require_shipping": bool(s.get("require_shipping")),
+            "near_place": s.get("near_place"),
+            "near_km": s.get("near_km"),
             "group_name": s.get("group_name"),
             "requirements": s.get("requirements") or "",
             "effective_requirements": db.effective_requirements(s),
@@ -221,6 +225,7 @@ def _tool_create_search(args: dict) -> dict:
         "max_price": args.get("max_price"),
         "requirements": str(args.get("requirements") or "").strip(),
         "group_name": (str(args["group_name"]).strip() if args.get("group_name") else None),
+        "require_shipping": bool(args.get("require_shipping", False)),
         "near_place": (str(args["near_place"]).strip() if args.get("near_place") else None),
         "near_km": args.get("near_km"),
         "allow_sets": True,
@@ -266,8 +271,26 @@ def _tool_update_search(args: dict) -> dict:
             reeval = True
     if "group_name" in args:
         updated["group_name"] = (str(args["group_name"]).strip() if args["group_name"] else None)
+    if "require_shipping" in args and args["require_shipping"] is not None:
+        updated["require_shipping"] = bool(args["require_shipping"])
+    if "near_place" in args:
+        updated["near_place"] = (str(args["near_place"]).strip() if args["near_place"] else None)
+    if "near_km" in args:
+        updated["near_km"] = args["near_km"]
 
     db.save_search(updated, search_id=sid)
+
+    was_reject, now_reject = area.rejects_pickup(existing), area.rejects_pickup(updated)
+    ship_changed = False
+    if was_reject != now_reject:
+        for h in db.hits_for_search(sid, limit=5000):
+            if was_reject and h.get("ai_reason") == db.NO_SHIPPING:
+                db.reset_hit_ai(sid, h["key"])
+                ship_changed = True
+                reeval = True
+            elif now_reject and h.get("ai_relevant") == 1 and (h.get("ship_flag") or h.get("ai_shipping")) == "nein":
+                db.set_hit_relevant(sid, h["key"], False, db.NO_SHIPPING)
+                ship_changed = True
 
     if "alt_queries" in args and args["alt_queries"] is not None:
         alts = [str(x).strip() for x in args["alt_queries"] if str(x).strip()]
@@ -278,12 +301,16 @@ def _tool_update_search(args: dict) -> dict:
         db.set_search_active(sid, bool(args["active"]))
 
     if reeval:
-        db.reset_search_ai(sid)
+        if "requirements" in args and args["requirements"] is not None and str(args["requirements"]).strip() != (existing.get("requirements") or ""):
+            db.reset_search_ai(sid)
         _trigger_ai(sid)
     scan_msg = None
     if rescan or args.get("trigger_scan"):
         scan_msg = _trigger_scan(sid)
-    elif updated.get("exclude") != existing.get("exclude") or updated.get("max_price") != existing.get("max_price"):
+    elif (ship_changed or updated.get("exclude") != existing.get("exclude")
+          or updated.get("max_price") != existing.get("max_price")
+          or updated.get("near_km") != existing.get("near_km")
+          or updated.get("near_place") != existing.get("near_place")):
         scoring.rescore_search(sid)
     return {"ok": True, "search": db.get_search(sid), "reevaluated": reeval, "scan": scan_msg}
 
@@ -471,6 +498,7 @@ TOOLS: list[tuple[dict[str, Any], Any]] = [
                     "max_price": {"type": ["number", "null"]},
                     "requirements": {"type": "string", "description": "Freitext für die KI-Filterung"},
                     "group_name": {"type": ["string", "null"], "description": "Name der Entweder-oder-Gruppe"},
+                    "require_shipping": {"type": "boolean", "description": "Nur mit Versand (Abholung nur im Umkreis, falls near_km gesetzt; Standard false)"},
                     "near_place": {"type": ["string", "null"], "description": "Abhol-Zentrum (z.B. Winterthur)"},
                     "near_km": {"type": ["number", "null"], "description": "Umkreis in km"},
                     "trigger_scan": {"type": "boolean", "description": "Scan sofort starten (Standard true)"},
@@ -495,6 +523,9 @@ TOOLS: list[tuple[dict[str, Any], Any]] = [
                     "max_price": {"type": ["number", "null"]},
                     "requirements": {"type": "string"},
                     "group_name": {"type": ["string", "null"]},
+                    "require_shipping": {"type": "boolean", "description": "Nur mit Versand (Abholung nur im Umkreis, falls near_km gesetzt)"},
+                    "near_place": {"type": ["string", "null"], "description": "Abhol-Zentrum (z.B. Winterthur)"},
+                    "near_km": {"type": ["number", "null"], "description": "Umkreis in km"},
                     "active": {"type": "boolean"},
                     "trigger_scan": {"type": "boolean"},
                 },

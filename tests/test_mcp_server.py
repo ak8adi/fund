@@ -162,3 +162,45 @@ def test_mcp_eager_runner_spec_fields_and_live_forward(monkeypatch):
     forwarded = mcp_server._forward_to_live_server(req)
     assert forwarded is not None and forwarded["id"] == 9
     assert seen == ["http://127.0.0.1:8199/mcp"]
+
+
+def test_mcp_search_shipping_and_area_fields(monkeypatch):
+    monkeypatch.setattr(runner, "run_in_background", lambda *a, **kw: True)
+    monkeypatch.setattr(ai, "start_background_evaluation", lambda sid: None)
+
+    created = _call("fund_create_search", {
+        "query": "Charlie Crane Levo",
+        "require_shipping": True,
+        "near_place": "Winterthur",
+        "near_km": 60,
+        "trigger_scan": False,
+    })
+    s = created["search"]
+    sid = s["id"]
+    assert s["require_shipping"] == 1
+    assert s["near_place"] == "Winterthur"
+    assert s["near_km"] == 60
+
+    l_pick = Listing(platform="kleinanzeigen", external_id="p99", title="Charlie Crane Levo",
+                     url="https://x/p99", price=115, currency="EUR", location="10119 Prenzlauer Berg", shipping="nein")
+    db.upsert_listing(l_pick, "neutral", [])
+    db.add_hit(sid, l_pick.key, False)
+    db.update_hit_ai(sid, l_pick.key, True, "Levo", "gut", "nein")
+
+    ov = _call("fund_get_overview")
+    s_ov = next(x for x in ov["searches"] if x["id"] == sid)
+    assert s_ov["require_shipping"] is True
+    off = _call("fund_get_offers", {"search_id": sid, "include_ko": True})
+    assert off["search"]["require_shipping"] is True
+    assert off["search"]["near_place"] == "Winterthur"
+    assert off["search"]["near_km"] == 60
+
+    # Wechsel auf nur Versand ohne Nähe muss Abholangebot sofort als NO_SHIPPING markieren
+    _call("fund_update_search", {"search_id": sid, "near_km": None, "near_place": None, "trigger_scan": False})
+    h = db.hits_for_search(sid, include_hidden=True)[0]
+    assert h["ai_relevant"] == 0 and h["ai_reason"] == db.NO_SHIPPING
+
+    # Und zurück auf Versand + 60 km Winterthur öffnet Treffer wieder zur Neubewertung
+    upd = _call("fund_update_search", {"search_id": sid, "near_km": 60, "near_place": "Winterthur", "trigger_scan": False})
+    assert upd["reevaluated"] is True
+    assert db.hits_for_search(sid, include_hidden=True)[0]["ai_relevant"] is None

@@ -103,3 +103,32 @@ def test_price_sort_uses_final_price():
     assert [h["key"] for h in hits] == [unknown.key, near.key, cheap_far.key]
     from fundus import views
     assert views.build(sid)["head"]["used"]["key"] == unknown.key
+
+
+def test_image_prompt_no_text_bias_and_wrong_model_rejected():
+    sid = db.save_search({"query": "Charlie Crane Levo"})
+    l = Listing(platform="kleinanzeigen", external_id="3586662366",
+                title="Charlie Crane Babywippe LEVO in Grau mit Spielbogen",
+                url="https://x/1", price=130, currency="EUR", location="97922 Lauda-Königshofen",
+                image="https://img/x.jpg", shipping="ja")
+    db.upsert_listing(l, "neutral", [])
+    db.update_listing_shipping(l.key, "ja")
+    db.add_hit(sid, l.key, False)
+    db.update_hit_ai(sid, l.key, True, "Angeblich Levo", "sehr gut", "ja")
+    h = db.hits_for_search(sid)[0]
+    search = db.get_search(sid)
+    prompt = ai._image_prompt(search, h)
+    assert "bisherige_bewertung_aus_dem_text" not in prompt
+    assert "97922 Lauda-Königshofen" in prompt
+    assert '"platform_shipping": "ja"' in prompt
+
+    ai._store_image_result(search, h, {
+        "visual_model": "UPPAbaby Mira",
+        "relevant": False,
+        "finding": "UPPAbaby Mira mit Metallgestell und UPPAbaby-Logo",
+        "reason": "Auf dem Foto ist eine UPPAbaby Mira zu sehen, keine Charlie Crane Levo.",
+    }, "v3:test")
+    updated = db.hits_for_search(sid, include_hidden=True)[0]
+    assert updated["ai_relevant"] == 0
+    assert updated["ai_reason"].startswith("Laut Fotos nicht das gesuchte Produkt")
+    assert "UPPAbaby Mira" in updated["ai_reason"]

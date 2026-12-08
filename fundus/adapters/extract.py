@@ -404,14 +404,32 @@ def extract_description_from_page(page: str, platform: str) -> str | None:
     return None
 
 
+def _kleinanzeigen_shipping_badge(raw: str) -> str | None:
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", raw)).strip().lower()
+    if "versand" in text:
+        return "ja"
+    if "abholung" in text:
+        return "nein"
+    return None
+
+
 def shipping_from_page(page: str, platform: str) -> str | None:
     """Versandangabe der Plattform selbst (Feld im Inserat, nicht der Text): "ja", "nein" oder None.
 
     Die Plattform-Angabe gilt vor der KI-Schätzung aus der Beschreibung – dort steht oft nichts dazu.
     Ricardo blockt Einzelabrufe, Blocket und markt.de haben auf der Inseratseite kein eindeutiges Feld."""
     if platform == "kleinanzeigen":
-        m = re.search(r'"Versand"\s*:\s*"(ja|nein)"', page)  # Tracking-Daten des Inserats
-        return m.group(1) if m else None
+        m = re.search(r'"Versand"\s*:\s*"(ja|nein)"', page)  # Desktop-Tracking-Daten des Inserats
+        if m:
+            return m.group(1)
+        for pat in (
+            r'class="[^"]*\bad-keydetails--shipping-header\b[^"]*"[^>]*>(.*?)</div>',
+            r'class="[^"]*\bboxedarticle--details--shipping\b[^"]*"[^>]*>(.*?)</span>',
+        ):
+            m = re.search(pat, page, re.S | re.I)
+            if m and (flag := _kleinanzeigen_shipping_badge(m.group(1))):
+                return flag
+        return None
     if platform in ("tutti", "anibis"):
         m = re.search(r'>Versand verfügbar</span></dt>\s*<dd[^>]*>\s*<span[^>]*>\s*(Ja|Nein)\s*<', page)
         return m.group(1).lower() if m else None
@@ -441,7 +459,11 @@ def price_from_page(page: str, platform: str) -> float | None:
                             return p
         return None
     if platform == "kleinanzeigen":
-        for pat in (r'<meta[^>]+itemprop="price"[^>]+content="([^"]+)"', r'id="viewad-price"[^>]*>([^<]+)<'):
+        for pat in (
+            r'<meta[^>]+itemprop="price"[^>]+content="([^"]+)"',
+            r'id="viewad-price"[^>]*>([^<]+)<',
+            r'id="vip-ad-price"[^>]*>([^<]+)<',
+        ):
             m = re.search(pat, page, re.I)
             if m:
                 p, _ = parse_price(m.group(1))
@@ -477,9 +499,16 @@ def listing_images(page: str, platform: str, external_id: str, limit: int = 4) -
     pattern = _GALLERY.get(platform)
     if not pattern:
         return []
-    if platform == "kleinanzeigen":  # nur die Galerie: weiter unten folgen «Weitere Anzeigen des Anbieters»
+    if platform == "kleinanzeigen":  # nur die Galerie: weiter unten folgen «Weitere Anzeigen des Anbieters» / similar-ads
         start, end = page.find("vip-image-gallery"), page.find('id="viewad-description')
-        page = page[start:end] if 0 <= start < end else ""
+        if 0 <= start < end:
+            page = page[start:end]
+        else:
+            start = page.find('id="vip-ad-pictures"')
+            end = page.find('id="vip-ad-header"')
+            if end <= start:
+                end = page.find('id="vip-ad-description"')
+            page = page[start:end] if 0 <= start < end else ""
     urls: list[str] = []
     for url in re.findall(pattern, page):
         if platform == "willhaben" and not re.sub(r"\D", "", url.split("_")[0]).endswith(external_id):
