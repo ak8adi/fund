@@ -197,3 +197,94 @@ def test_one_failing_query_leaves_platform_delivering(monkeypatch):
     runner.run("test")
     st = db.platform_states()["ricardo"]
     assert st["last_error"] is None and st["last_partial"].startswith("1 von 3 Abfragen fehlgeschlagen")
+
+
+def test_pacer_uses_fast_ebay_delay_and_per_platform_isolation(monkeypatch):
+    pacer = runner._PlatformPacer((5.0, 10.0))
+    assert pacer.delay_for("ebay") == runner.EBAY_API_DELAY
+    assert pacer.delay_for("kleinanzeigen") == (5.0, 10.0)
+    assert pacer.delay_for("ebay", runner.DETAIL_DELAY) == runner.EBAY_API_DELAY
+    assert pacer.delay_for("tutti", runner.DETAIL_DELAY) == runner.DETAIL_DELAY
+
+    sleeps: list[float] = []
+    clock = [100.0]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runner.time, "sleep", lambda s: sleeps.append(round(s, 3)))
+    monkeypatch.setattr(runner.random, "uniform", lambda a, b: a)
+
+    pacer.pause("tutti")
+    assert sleeps == []                     # allererster Request: keine Wartezeit
+    pacer.mark("tutti")
+    pacer.pause("kleinanzeigen")
+    assert sleeps == []                     # andere Plattform startet sofort ohne auf Tutti zu warten
+
+    clock[0] += 1.5
+    pacer.pause("tutti")
+    assert sleeps == [3.5]                  # Tutti wartet genau noch die fehlenden 3.5 s von 5.0 s
+
+    pacer.pause("ebay")
+    assert len(sleeps) == 1                 # eBay erster Call: 0 s
+    clock[0] += 0.05
+    pacer.pause("ebay")
+    assert sleeps[-1] == round(runner.EBAY_API_DELAY[0] - 0.05, 3)
+
+
+def test_parallel_platforms_and_sequential_within_adapter(monkeypatch):
+    import threading
+    from fundus.config import get_config
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    lock = threading.Lock()
+    state = {"ebay_active": 0, "ebay_max_active": 0, "ebay_sources": [], "concurrent_hit": False}
+    sleeps: list[float] = []
+
+    class TuttiFake(Adapter):
+        name, label = "tutti", "Tutti"
+
+        def search(self, query, source, min_price, max_price):
+            if barrier.wait() >= 0:
+                with lock:
+                    state["concurrent_hit"] = True
+            return []
+
+    class KleinanzeigenFake(Adapter):
+        name, label = "kleinanzeigen", "Kleinanzeigen"
+
+        def search(self, query, source, min_price, max_price):
+            if barrier.wait() >= 0:
+                with lock:
+                    state["concurrent_hit"] = True
+            return []
+
+    class EbayFake(Adapter):
+        name, label = "ebay", "eBay"
+
+        def sources(self):
+            return ["ebay:EBAY_CH", "ebay:EBAY_DE"]
+
+        def source_label(self, source):
+            return source
+
+        def search(self, query, source, min_price, max_price):
+            with lock:
+                state["ebay_active"] += 1
+                state["ebay_max_active"] = max(state["ebay_max_active"], state["ebay_active"])
+                state["ebay_sources"].append(source)
+            try:
+                return []
+            finally:
+                with lock:
+                    state["ebay_active"] -= 1
+
+    cfg = {**get_config(), "request_delay": [5, 10]}
+    monkeypatch.setattr(runner, "get_config", lambda: cfg)
+    monkeypatch.setattr(runner, "all_adapters", lambda c: [TuttiFake(c), KleinanzeigenFake(c), EbayFake(c)])
+    monkeypatch.setattr(runner.time, "sleep", lambda s: sleeps.append(s))
+
+    db.save_search({"query": "sofa"})
+    res = runner.run("test")
+    assert res["errors"] == 0
+    assert state["concurrent_hit"] is True                          # Tutti & Kleinanzeigen liefen echt gleichzeitig
+    assert state["ebay_sources"] == ["ebay:EBAY_CH", "ebay:EBAY_DE"]
+    assert state["ebay_max_active"] == 1                           # innerhalb eBay streng nacheinander
+    assert sleeps and all(s <= runner.EBAY_API_DELAY[1] for s in sleeps)  # eBay nutzt API-Delay, nie 5–10 s

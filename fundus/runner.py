@@ -6,6 +6,7 @@ import logging
 import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from . import archive, db, fx as fx_rates, newprice, scoring
@@ -88,9 +89,44 @@ STATUS_CLIENT = {"kleinanzeigen": "chrome_android"}
 SHORTLIST_RECHECK_HOURS = 2    # Shortlist und «knapp dahinter»: so oft auf reserviert/weg prüfen
 EBAY_DETAILS_PER_SEARCH = 25   # API-Abrufe für Beschreibungen pro Suche und Lauf
 SHIP_FLAG_PLATFORMS = ("kleinanzeigen", "tutti", "anibis", "willhaben")
+EBAY_API_DELAY = (0.15, 0.35)  # Offizielle eBay Browse API: kurze API-Pause statt 4–11 s Scraping-Sleep
+DETAIL_DELAY = (2.0, 4.0)      # Höfliche Pause zwischen Detailseiten derselben Scraping-Plattform
 
 
-def check_listing(adapters, hit: dict) -> str:
+class _PlatformPacer:
+    """Erzwingt höfliche Wartezeiten pro Plattform/Adapter statt global, damit unabhängige Plattformen parallel laufen."""
+
+    def __init__(self, search_delay: tuple[float, float]):
+        self.search_delay = search_delay
+        self._last: dict[str, float] = {}
+        self._lock = threading.Lock()
+        self._adapter_locks: dict[str, threading.Lock] = {}
+
+    def _adapter_lock(self, adapter: str) -> threading.Lock:
+        with self._lock:
+            return self._adapter_locks.setdefault(adapter, threading.Lock())
+
+    def delay_for(self, adapter: str, delay: tuple[float, float] | None = None) -> tuple[float, float]:
+        if adapter == "ebay":
+            return EBAY_API_DELAY
+        return delay if delay is not None else self.search_delay
+
+    def pause(self, adapter: str, delay: tuple[float, float] | None = None) -> None:
+        lo, hi = self.delay_for(adapter, delay)
+        with self._adapter_lock(adapter):
+            last = self._last.get(adapter)
+            if last is not None:
+                wait = last + random.uniform(lo, hi) - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+            self._last[adapter] = time.monotonic()
+
+    def mark(self, adapter: str) -> None:
+        with self._adapter_lock(adapter):
+            self._last[adapter] = time.monotonic()
+
+
+def check_listing(adapters, hit: dict, rescore: bool = True) -> str:
     """Ist das Inserat noch zu haben? «ok», «reserved» oder «gone»; speichert das Ergebnis.
     eBay über die API, Ricardo gar nicht (Laufzeitende reicht, keine Inseratseiten – siehe NO_DETAIL_PAGES).
     BlockedError und andere Fehler gehen an den Aufrufer."""
@@ -119,7 +155,7 @@ def check_listing(adapters, hit: dict) -> str:
         return "gone"
     reserved = status == "reserved"
     db.set_listing_reserved(hit["key"], reserved)
-    apply_platform_shipping(hit["key"], shipping_from_page(page, hit["platform"]))
+    apply_platform_shipping(hit["key"], shipping_from_page(page, hit["platform"]), rescore=rescore)
     new_price = price_from_page(page, hit["platform"])
     if new_price is not None:
         db.update_listing_price(hit["key"], new_price, hit.get("currency"))
@@ -370,7 +406,8 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
     for name, until in paused.items():
         log.info("%s pausiert nach Sperre bis %s", name, until.isoformat(timespec="minutes"))
     lo, hi = (float(x) for x in cfg.get("request_delay", [4, 11]))   # aus Umgebungsvariable kommen Texte
-    first_request = True
+    pacer = _PlatformPacer((lo, hi))
+    state_lock = threading.Lock()
 
     _progress.clear()
     _progress.update(total=len(searches), index=0)
@@ -384,49 +421,100 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
         stock: set[str] = set()       # Bestand: Treffer aus dem ersten Abruf einer Quelle (zählen nicht als «neu»)
         mine = [s for s in sources if not search["platforms"] or s["adapter"] in search["platforms"]]
         _progress.update(index=_progress["index"] + 1, query=search["query"], sources=len(mine), source=0, step="sucht")
-        for src in sources:
-            if search["platforms"] and src["adapter"] not in search["platforms"]:
-                continue
-            _progress["source"] += 1
-            _progress["platform"] = src["label"]
-            if src["name"] in blocked:
-                continue  # einmal geblockt → in diesem Lauf nicht weiter anklopfen
-            if not first_request:
-                time.sleep(random.uniform(lo, hi))
-            first_request = False
-            adapter = adapter_for_source(adapters, src["name"])
-            source_tries[src["name"]] = source_tries.get(src["name"], 0) + 1
-            try:
-                deep = getattr(adapter, "paged", False) and src["name"] not in deep_before
-                found, deeper = _search_pages(adapter, search, src["name"], deep, known,
-                                              lambda: time.sleep(random.uniform(lo, hi)))
-                stock.update(deeper)  # Bestand aus tieferen Seiten: keine Meldungsflut, zählt nicht als «neu»
-                if deep:
-                    db.record_deep_scan(search["id"], src["name"])
-                for l in found:
-                    l.source = l.source or src["name"]
-                collected.extend(found)
-                returned.update(l.key for l in found)
-                if src["name"] not in scanned_before:
-                    stock.update(l.key for l in found)
-                    db.record_first_scan(search["id"], src["name"])
-                if getattr(adapter, "complete", False):  # Ricardo: vollständige Liste → Fehlende sind weg
-                    complete_sources.add(src["adapter"])
-                source_counts[src["name"]] = source_counts.get(src["name"], 0) + len(found)
-                log.info("%s / %s: %d Treffer", search["query"], src["name"], len(found))
-            except AdapterError as exc:
-                if isinstance(exc, BlockedError):
-                    blocked.add(src["name"])
-                    db.mark_platform_blocked(src["name"], exc.retry_after)
-                errors += 1
-                source_fails[src["name"]] = source_fails.get(src["name"], 0) + 1
-                source_errors[src["name"]] = str(exc)
-                log.warning("%s / %s: %s", search["query"], src["name"], exc)
-            except Exception as exc:  # Netzwerk, unerwartete Antwort …
-                errors += 1
-                source_fails[src["name"]] = source_fails.get(src["name"], 0) + 1
-                source_errors[src["name"]] = f"{type(exc).__name__}: {exc}"
-                log.exception("%s / %s fehlgeschlagen", search["query"], src["name"])
+
+        groups: dict[str, list[dict]] = {}
+        for src in mine:
+            groups.setdefault(src["adapter"], []).append(src)
+
+        def _scan_adapter(adapter_name: str, group_sources: list[dict]) -> dict:
+            local_found: list[Listing] = []
+            local_stock: set[str] = set()
+            local_returned: set[str] = set()
+            deep_done: list[str] = []
+            first_done: list[str] = []
+            blocked_events: list[tuple[str, int | None]] = []
+            complete_adapter: str | None = None
+            local_errors = 0
+
+            for src in group_sources:
+                sname = src["name"]
+                with state_lock:
+                    _progress["source"] += 1
+                    _progress["platform"] = src["label"]
+                    if sname in blocked:
+                        continue  # einmal geblockt → in diesem Lauf nicht weiter anklopfen
+                    source_tries[sname] = source_tries.get(sname, 0) + 1
+                adapter = adapter_for_source(adapters, sname)
+                pacer.pause(adapter_name)
+                try:
+                    deep = getattr(adapter, "paged", False) and sname not in deep_before
+                    found, deeper = _search_pages(adapter, search, sname, deep, known,
+                                                  lambda a=adapter_name: pacer.pause(a))
+                    local_stock.update(deeper)
+                    if deep:
+                        deep_done.append(sname)
+                    for l in found:
+                        l.source = l.source or sname
+                    local_found.extend(found)
+                    local_returned.update(l.key for l in found)
+                    if sname not in scanned_before:
+                        local_stock.update(l.key for l in found)
+                        first_done.append(sname)
+                    if getattr(adapter, "complete", False):  # Ricardo: vollständige Liste → Fehlende sind weg
+                        complete_adapter = src["adapter"]
+                    with state_lock:
+                        source_counts[sname] = source_counts.get(sname, 0) + len(found)
+                    log.info("%s / %s: %d Treffer", search["query"], sname, len(found))
+                except AdapterError as exc:
+                    if isinstance(exc, BlockedError):
+                        with state_lock:
+                            blocked.add(sname)
+                        blocked_events.append((sname, exc.retry_after))
+                    local_errors += 1
+                    with state_lock:
+                        source_fails[sname] = source_fails.get(sname, 0) + 1
+                        source_errors[sname] = str(exc)
+                    log.warning("%s / %s: %s", search["query"], sname, exc)
+                except Exception as exc:  # Netzwerk, unerwartete Antwort …
+                    local_errors += 1
+                    with state_lock:
+                        source_fails[sname] = source_fails.get(sname, 0) + 1
+                        source_errors[sname] = f"{type(exc).__name__}: {exc}"
+                    log.exception("%s / %s fehlgeschlagen", search["query"], sname)
+                finally:
+                    pacer.mark(adapter_name)
+
+            return {
+                "found": local_found,
+                "stock": local_stock,
+                "returned": local_returned,
+                "deep_done": deep_done,
+                "first_done": first_done,
+                "blocked_events": blocked_events,
+                "complete_adapter": complete_adapter,
+                "errors": local_errors,
+            }
+
+        if len(groups) <= 1:
+            scan_results = [_scan_adapter(name, grp) for name, grp in groups.items()]
+        else:
+            with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+                futs = [pool.submit(_scan_adapter, name, grp) for name, grp in groups.items()]
+                scan_results = [fut.result() for fut in as_completed(futs)]
+
+        for res in scan_results:
+            for sname, retry_after in res["blocked_events"]:
+                db.mark_platform_blocked(sname, retry_after)
+            for sname in res["deep_done"]:
+                db.record_deep_scan(search["id"], sname)
+            for sname in res["first_done"]:
+                db.record_first_scan(search["id"], sname)
+            collected.extend(res["found"])
+            stock.update(res["stock"])
+            returned.update(res["returned"])
+            if res["complete_adapter"]:
+                complete_sources.add(res["complete_adapter"])
+            errors += res["errors"]
 
         collected = _filter(collected, search, fx)
         new_hits: list[dict] = []
@@ -460,168 +548,114 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
             # Ohne KI sofort melden; mit KI erst nach der Prüfung und nur Top-Angebote (notify.notify_top_hits)
             db.mark_notified(search["id"], notify_hits(cfg, search, new_hits, labels))
 
-        # Detailbeschreibungen im Hintergrund für max 15 Inserate laden
+        # Detailbeschreibungen, eBay-Details, offene Auktionen & Shortlist/ship_flag-Checks nach Plattform gebündelt & dedupliziert
+        planned: dict[str, dict] = {}
+
+        def _is_blocked(platform: str) -> bool:
+            return platform in blocked or any(b.startswith(platform + ":") for b in blocked)
+
+        def _plan(hit: dict) -> bool:
+            if hit["key"] in planned or _is_blocked(hit["platform"]):
+                return False
+            planned[hit["key"]] = hit
+            return True
+
         desc_count = 0
         for hit in new_hits:
             if desc_count >= 15:
                 break
-            if hit["platform"] in NO_DETAIL_PAGES or hit["platform"] in blocked:
-                continue  # eBay: Beschreibung nur im iFrame; Ricardo: siehe NO_DETAIL_PAGES
-
-            url = hit["url"]
-            key = hit["key"]
-            try:
-                time.sleep(random.uniform(2, 4))
-
-                adapter = adapter_for_source(adapters, hit["platform"])
-                fetcher = adapter.platform_cfg().get("fetcher", "http") if hasattr(adapter, "platform_cfg") else "http"
-                page = fetch_html(url, fetcher, impersonate=STATUS_CLIENT.get(hit["platform"], "chrome"))
-                st = status_from_page(page)
-                if st == "gone":
-                    db.mark_listing_gone(key)
-                    continue
-                if st == "reserved":
-                    db.set_listing_reserved(key, True)
-                desc = extract_description_from_page(page, hit["platform"])
-
-                if desc:
-                    db.update_listing_description(key, desc)
-                apply_platform_shipping(key, shipping_from_page(page, hit["platform"]))
+            if hit["platform"] in NO_DETAIL_PAGES:
+                continue  # eBay: API; Ricardo: siehe NO_DETAIL_PAGES
+            if _plan(hit):
                 desc_count += 1
-            except GoneError:
-                db.mark_listing_gone(key)
-                log.info("Inserat nicht mehr verfügbar: %s", url)
-            except BlockedError as exc:
-                blocked.add(hit["platform"])
-                db.mark_platform_blocked(hit["platform"], exc.retry_after)
-                log.warning("Konnte Beschreibung für %s nicht laden: %s", url, exc)
-            except Exception as exc:
-                log.warning("Konnte Beschreibung für %s nicht laden: %s", url, exc)
 
+        all_search_hits = db.hits_for_search(search["id"])
         if desc_count < 15:
-            existing_hits = db.hits_for_search(search["id"])
             new_keys = {h["key"] for h in new_hits}
-
-            for hit in existing_hits:
+            for hit in all_search_hits:
                 if desc_count >= 15:
                     break
                 if hit["key"] in new_keys or hit.get("description_full"):
                     continue
                 if hit.get("ai_relevant") == 0 or hit.get("gone_at"):
                     continue  # Fehltreffer und verkaufte Inserate brauchen keine Beschreibung
-                if hit["platform"] in NO_DETAIL_PAGES or hit["platform"] in blocked:
+                if hit["platform"] in NO_DETAIL_PAGES or _is_blocked(hit["platform"]):
                     continue
-
-                # Titel-Vorabcheck für existierende Inserate
                 if excluded(search["exclude_words"], hit.get("title")):
                     db.update_hit_ai(search["id"], hit["key"], False, "Ausgeschlossener Begriff")
                     continue
-
-                try:
-                    time.sleep(random.uniform(2, 4))
-                    adapter = adapter_for_source(adapters, hit["platform"])
-                    fetcher = adapter.platform_cfg().get("fetcher", "http") if hasattr(adapter, "platform_cfg") else "http"
-                    page = fetch_html(hit["url"], fetcher, impersonate=STATUS_CLIENT.get(hit["platform"], "chrome"))
-                    st = status_from_page(page)
-                    if st == "gone":
-                        db.mark_listing_gone(hit["key"])
-                        continue
-                    if st == "reserved":
-                        db.set_listing_reserved(hit["key"], True)
-                    desc = extract_description_from_page(page, hit["platform"])
-
-                    if desc:
-                        db.update_listing_description(hit["key"], desc)
-                    apply_platform_shipping(hit["key"], shipping_from_page(page, hit["platform"]))
+                if _plan(hit):
                     desc_count += 1
-                except GoneError:
-                    db.mark_listing_gone(hit["key"])
-                    log.info("Inserat nicht mehr verfügbar: %s", hit["url"])
-                except BlockedError as exc:
-                    blocked.add(hit["platform"])
-                    db.mark_platform_blocked(hit["platform"], exc.retry_after)
-                    log.warning("Konnte Beschreibung für bestehenden Treffer %s nicht laden: %s", hit["url"], exc)
-                except Exception as exc:
-                    log.warning("Konnte Beschreibung für bestehenden Treffer %s nicht laden: %s", hit["url"], exc)
 
         # eBay: Beschreibung und Ort über die API (Tageskontingent 5000, kein Scraping) – vor der KI-Bewertung
-        all_search_hits = db.hits_for_search(search["id"])
-        ebay_todo = [h for h in all_search_hits
-                     if h["platform"] == "ebay" and not h.get("description_full") and not h.get("gone_at")
-                     and h.get("ai_relevant") != 0][:EBAY_DETAILS_PER_SEARCH]
-        checked_ebay: set[str] = set()
-        refreshed_any = False
-        if ebay_todo and not any(b.startswith("ebay") for b in blocked):
-            try:
-                for hit in ebay_todo:
-                    check_listing(adapters, hit)
-                    checked_ebay.add(hit["key"])
-                    refreshed_any = True
-            except BlockedError:
-                blocked.add("ebay")
-            except Exception as exc:
-                log.warning("eBay-Details nicht ladbar: %s", exc)
+        if not _is_blocked("ebay"):
+            ebay_todo = [h for h in all_search_hits
+                         if h["platform"] == "ebay" and not h.get("description_full") and not h.get("gone_at")
+                         and h.get("ai_relevant") != 0][:EBAY_DETAILS_PER_SEARCH]
+            for hit in ebay_todo:
+                _plan(hit)
 
         # Offene Auktionen bei jedem Scan auf aktuellen Gebotspreis / Laufzeit prüfen (falls nicht eben schon in returned)
         enabled_adapters = {s["adapter"] for s in sources}
-        if not any(b.startswith("ebay") for b in blocked):
+        if not _is_blocked("ebay"):
             ebay_auctions = [h for h in all_search_hits
                              if h["platform"] == "ebay" and h.get("auction") and not h.get("gone_at")
                              and not h.get("hidden") and h.get("ai_relevant") != 0
-                             and h["key"] not in returned and h["key"] not in checked_ebay][:25]
+                             and h["key"] not in returned and h["key"] not in planned][:25]
             for hit in ebay_auctions:
-                try:
-                    check_listing(adapters, hit)
-                    refreshed_any = True
-                except BlockedError:
-                    blocked.add("ebay")
-                    break
-                except Exception as exc:
-                    log.warning("eBay-Auktion %s nicht aktualisierbar: %s", hit["url"], exc)
+                _plan(hit)
 
         ext_auctions = [h for h in all_search_hits
                         if h["platform"] not in ("ricardo", "ebay") and h["platform"] in enabled_adapters
                         and not h.get("gone_at") and not h.get("hidden") and h.get("ai_relevant") != 0
                         and (h.get("auction") or bidding(h)) and h["key"] not in returned][:10]
         for hit in ext_auctions:
-            if hit["platform"] in blocked:
-                continue
-            try:
-                time.sleep(random.uniform(1.5, 3.0))
-                check_listing(adapters, hit)
-                refreshed_any = True
-            except BlockedError as exc:
-                blocked.add(hit["platform"])
-                db.mark_platform_blocked(hit["platform"], exc.retry_after)
-            except Exception as exc:
-                log.warning("Auktion %s nicht aktualisierbar: %s", hit["url"], exc)
+            _plan(hit)
 
-        # Die besten Treffer, die nicht mehr in den Suchergebnissen auftauchen, direkt prüfen:
-        # Nur Seite 1 wird abgefragt, «nicht gesehen» heisst also nicht «verkauft».
-        # Dazu die besten Treffer ohne Versandangabe der Plattform: die Suchkarte zeigt «Nur Abholung» nicht immer.
-        to_check = {h["key"]: h for h in db.top_hits_to_check(search["id"])}
-        # Alles, was oben auf der Suchseite steht (beste Angebote + knapp dahinter), auch wenn es noch in den
-        # Suchergebnissen auftaucht: Kleinanzeigen zeigt reservierte Inserate dort teils weiter an.
+        # Die besten Treffer, die nicht mehr in den Suchergebnissen auftauchen, sowie Shortlist & fehlende ship_flags
+        for h in db.top_hits_to_check(search["id"]):
+            if h["platform"] != "ricardo":
+                _plan(h)
         for h in shortlist_to_check(search["id"]):
-            to_check.setdefault(h["key"], h)
+            _plan(h)
         for h in db.top_hits_without_ship_flag(search["id"], SHIP_FLAG_PLATFORMS):
-            to_check.setdefault(h["key"], h)
-        for hit in to_check.values():
-            if hit["platform"] == "ricardo" or hit["platform"] in blocked \
-                    or any(b.startswith(hit["platform"] + ":") for b in blocked):
-                continue
-            try:
-                if hit["platform"] != "ebay":
-                    time.sleep(random.uniform(2, 4))
-                if check_listing(adapters, hit) != "ok":
-                    log.info("Inserat nicht mehr zu haben: %s", hit["url"])
-                refreshed_any = True
-            except BlockedError as exc:
-                blocked.add(hit["platform"])
-                if hit["platform"] != "ebay":  # eBay-Tageslimit: Quellen heissen ebay:EBAY_xx, Suche läuft separat
-                    db.mark_platform_blocked(hit["platform"], exc.retry_after)
-            except Exception as exc:
-                log.warning("Verfügbarkeit von %s nicht prüfbar: %s", hit["url"], exc)
+            _plan(h)
+
+        detail_groups: dict[str, list[dict]] = {}
+        for hit in planned.values():
+            detail_groups.setdefault(hit["platform"], []).append(hit)
+
+        def _check_platform(platform: str, items: list[dict]) -> bool:
+            did_work = False
+            for hit in items:
+                with state_lock:
+                    if _is_blocked(platform):
+                        break
+                pacer.pause(platform, DETAIL_DELAY)
+                try:
+                    if check_listing(adapters, hit, rescore=False) != "ok":
+                        log.info("Inserat nicht mehr zu haben: %s", hit["url"])
+                    did_work = True
+                except BlockedError as exc:
+                    with state_lock:
+                        blocked.add(platform)
+                    if platform != "ebay":  # eBay-Tageslimit: Quellen heissen ebay:EBAY_xx, Suche läuft separat
+                        db.mark_platform_blocked(platform, exc.retry_after)
+                    log.warning("Plattform %s bei Detailabruf blockiert (%s): %s", platform, hit["url"], exc)
+                    break
+                except Exception as exc:
+                    log.warning("Detail-/Statusprüfung für %s fehlgeschlagen: %s", hit["url"], exc)
+                finally:
+                    pacer.mark(platform)
+            return did_work
+
+        refreshed_any = False
+        if len(detail_groups) <= 1:
+            refreshed_any = any(_check_platform(plat, items) for plat, items in detail_groups.items())
+        else:
+            with ThreadPoolExecutor(max_workers=len(detail_groups)) as pool:
+                futs = [pool.submit(_check_platform, plat, items) for plat, items in detail_groups.items()]
+                refreshed_any = any(fut.result() for fut in as_completed(futs))
 
         if refreshed_any:
             scoring.rescore_search(search["id"])
