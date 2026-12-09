@@ -726,7 +726,7 @@ def start_background_evaluation(search_id: int):
                     notify_top_hits(search_id)
                     from . import advisor, archive
                     archive.snapshot(search_id)  # Langzeit-Archiv: Stand nach fertiger Bewertung
-                    if search.get("active", 1):
+                    if search.get("active", 1) and get_config().get("ai", {}).get("advisor_enabled"):
                         advisor.maybe_run_daily_briefing_async(advisor.scope_key_for_search(search))
                     break
                 time.sleep(7) # 5-10 seconds pause

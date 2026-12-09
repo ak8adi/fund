@@ -897,9 +897,9 @@ body.app .toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
 /* Suchformular: KI-Filterung */
 .ai-filter-box {
   position: relative;
-  margin: 2px 0 14px;
-  padding: 13px 14px 12px;
-  border-radius: 18px;
+  margin: 2px 0 10px;
+  padding: 9px 11px;
+  border-radius: 16px;
   border: 1px solid transparent;
   background:
     linear-gradient(var(--surface), var(--surface)) padding-box,
@@ -972,7 +972,7 @@ html[data-theme="dark"] .ai-badge { color: #c4b5fd; background: rgba(167, 139, 2
   position: relative;
   width: 100%;
   resize: vertical;
-  min-height: 78px;
+  min-height: 48px;
   background: var(--bg);
   border-color: color-mix(in srgb, #7c5cff 18%, var(--line));
   line-height: 1.45;
@@ -990,6 +990,49 @@ html[data-theme="dark"] .ai-badge { color: #c4b5fd; background: rgba(167, 139, 2
   background: color-mix(in srgb, #7c5cff 7%, var(--surface));
   border: 1px solid color-mix(in srgb, #7c5cff 22%, var(--line));
   margin: 0 0 8px;
+}
+.ai-req-details {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #7c5cff 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, #7c5cff 20%, var(--line));
+  max-width: 100%;
+}
+.ai-req-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.ai-req-summary::-webkit-details-marker { display: none; }
+.ai-req-summary strong { flex: none; white-space: nowrap; font-size: 12.5px; }
+.ai-req-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.ai-req-chev {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  transition: transform .15s var(--ease);
+}
+.ai-req-details[open] .ai-req-preview { display: none; }
+.ai-req-details[open] .ai-req-chev { transform: rotate(180deg); }
+.ai-req-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  color: var(--ink);
 }
 
 /* Suchformular: Wo darf das Angebot sein? (Städte-Chips + automatische Route) */

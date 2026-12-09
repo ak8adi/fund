@@ -7,11 +7,11 @@
 {% set has_ai = cfg and cfg.ai and cfg.ai.gemini_api_key %}
 {% if has_ai %}
 <div class="view-switch" id="new-mode-switch" role="tablist" aria-label="Suchmodus" style="margin-bottom:12px">
-  <button type="button" class="view-tab active" data-new-mode="ai" aria-selected="true">✦ Mit KI-Berater</button>
-  <button type="button" class="view-tab" data-new-mode="manual" aria-selected="false">Manuell</button>
+  <button type="button" class="view-tab active" data-new-mode="manual" aria-selected="true">Manuell</button>
+  <button type="button" class="view-tab" data-new-mode="ai" aria-selected="false">✦ Mit KI-Berater</button>
 </div>
 
-<section class="card ai-card ai-advisor-card" id="new-ai-pane" data-advisor-scope="{{ draft_scope }}" data-advisor-new="1">
+<section class="card ai-card ai-advisor-card" id="new-ai-pane" data-advisor-scope="{{ draft_scope }}" data-advisor-new="1" hidden>
   <div class="advisor-head">
     <span class="ai-filter-title">
       <svg class="ai-sparkle" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -48,7 +48,7 @@
 </section>
 {% endif %}
 
-<div id="new-manual-pane"{{ ' hidden' if has_ai }}>
+<div id="new-manual-pane">
   <p class="muted small">Der erste Lauf liest den Bestand ein – gemeldet wird, was danach neu kommt.</p>
   <div class="card">{% include "_search_form.html" %}</div>
 </div>

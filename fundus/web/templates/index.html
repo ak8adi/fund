@@ -153,7 +153,15 @@
 
     {% if b.name and b.requirements %}
     <hr class="setup-divider">
-    <p class="small req-line ai-req-line" style="margin:0"><svg class="ai-sparkle" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/></svg> <strong>KI-Filterung (Gruppe):</strong> {{ b.requirements }}</p>
+    <details class="ai-req-details" style="margin:0">
+      <summary class="small ai-req-summary">
+        <svg class="ai-sparkle" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/></svg>
+        <strong>KI-Filterung</strong>
+        <span class="ai-req-preview">{{ b.requirements }}</span>
+        <span class="ai-req-chev" aria-hidden="true">▾</span>
+      </summary>
+      <div class="small ai-req-body">{{ b.requirements }}</div>
+    </details>
     {% endif %}
     {% if b.name and b.top %}
     <hr class="setup-divider">
@@ -200,10 +208,6 @@
     </div>
   </div>
   {% endfor %}
-  {% set advisor_scope = b.advisor_scope %}
-  {% set advisor_memory = b.advisor_memory %}
-  {% set advisor_messages = b.advisor_messages %}
-  {% include "_advisor.html" %}
 </section>
 {% endfor %}
 
