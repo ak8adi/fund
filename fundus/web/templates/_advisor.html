@@ -1,28 +1,34 @@
-{# Wiederverwendbarer KI-Berater (Gruppe oder Einzelsuche): Tages-Briefing, Check-Fragen, Aktionen & Chat #}
+{# Wiederverwendbarer KI-Kaufberater (Gruppe oder Einzelsuche): standardmässig zugeklappt, bei Klick Briefing, Check-Fragen & Chat #}
 {% if cfg and cfg.ai and cfg.ai.gemini_api_key and advisor_scope %}
-{% set ns = namespace(last_m=none) %}
+{% set ns = namespace(last_m=none, last_text='') %}
 {% for m in (advisor_messages or []) %}
-  {% if m.role != 'user' and m.model_label %}{% set ns.last_m = m %}{% endif %}
+  {% if m.role != 'user' %}
+    {% set ns.last_text = m.content %}
+    {% if m.model_label %}{% set ns.last_m = m %}{% endif %}
+  {% endif %}
 {% endfor %}
-<section class="card ai-card ai-advisor-card" data-advisor-scope="{{ advisor_scope }}">
-  <div class="advisor-head">
-    <span class="ai-filter-title">
-      <svg class="ai-sparkle" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-        <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/>
-      </svg>
-      KI-Berater
+<details class="ai-req-details ai-advisor-details ai-advisor-card" data-advisor-scope="{{ advisor_scope }}">
+  <summary class="small ai-req-summary">
+    <svg class="ai-sparkle" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+      <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/>
+    </svg>
+    <strong>KI-Kaufberater</strong>
+    <span class="ai-req-preview" data-advisor-preview>{{ (ns.last_text | replace('\n', ' ') | trim) or 'Einschätzung, Tipps & Chat' }}</span>
+    <span class="ai-req-chev" aria-hidden="true">▾</span>
+  </summary>
+
+  <div class="advisor-body">
+    <div class="advisor-head">
       <span class="ai-badge advisor-model-badge{{ ' is-pro' if ns.last_m and ns.last_m.model_is_pro }}" data-model-badge>
         {% if ns.last_m and ns.last_m.model_label -%}
           {{ '★ Pro · ' if ns.last_m.model_is_pro else '' }}{{ ns.last_m.model_label }}{{ '' if ns.last_m.model_is_pro else ' · kein Pro' }}
         {%- else -%}KI{%- endif %}
       </span>
-    </span>
-    <div class="advisor-head-actions">
-      <button type="button" class="btn small ghost advisor-analyze">↻ Analysieren</button>
+      <div class="advisor-head-actions">
+        <button type="button" class="btn small ghost advisor-analyze">↻ Analysieren</button>
+      </div>
     </div>
-  </div>
 
-  <div class="advisor-body">
     <div class="advisor-msgs">
       {% if advisor_messages %}
         {% for m in advisor_messages[-8:] %}
@@ -90,5 +96,5 @@
       <button type="submit" class="btn small">Senden</button>
     </form>
   </div>
-</section>
+</details>
 {% endif %}

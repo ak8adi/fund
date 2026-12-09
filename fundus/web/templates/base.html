@@ -371,6 +371,11 @@ document.addEventListener('click', async e => {
         badgeEl.classList.remove('is-pro');
       }
     }
+    const prevEl = card.querySelector('[data-advisor-preview]');
+    if (prevEl) {
+      const lastAssist = [...msgs].reverse().find(m => m.role !== 'user' && m.content);
+      prevEl.textContent = lastAssist ? String(lastAssist.content).replace(/\s+/g, ' ').trim() : 'Einschätzung, Tipps & Chat';
+    }
     const mem = data.memory || {};
     const acts = mem.last_actions || [];
     if (actsEl) {

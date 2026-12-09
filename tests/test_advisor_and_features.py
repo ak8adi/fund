@@ -342,12 +342,13 @@ def test_model_info_and_advisor_persists_model_badge(monkeypatch):
         assert r2["messages"][-1]["model_is_pro"] is True
 
         html = client.get(f"/search/{sid}").text
-        assert 'class="card ai-card ai-advisor-card"' not in html
-        msgs = db.list_advisor_messages(f"s:{sid}")
-        assert len(msgs) >= 2 and msgs[-1]["model"] == "gemini-3.1-pro-preview"
+        assert '<details class="ai-req-details ai-advisor-details ai-advisor-card"' in html
+        assert '<details class="ai-req-details ai-advisor-details ai-advisor-card" open' not in html
+        assert "★ Pro · Gemini 3.1 Pro" in html
+        assert "Gemini 3.5 Flash · kein Pro" in html
 
 
-def test_compact_ai_ui_collapsed_and_advisor_hidden():
+def test_compact_ai_ui_collapsed_defaults():
     get_config()["ai"]["gemini_api_key"] = "test-key"
     sid = db.save_search({
         "query": "Charlie Crane Levo",
@@ -358,16 +359,21 @@ def test_compact_ai_ui_collapsed_and_advisor_hidden():
 
     with TestClient(webapp.app) as client:
         search_html = client.get(f"/search/{sid}").text
+        assert '<div class="ai-strip-group">' in search_html
         assert '<details class="ai-req-details">' in search_html
         assert '<details class="ai-req-details" open' not in search_html
-        assert "KI-Filterung" in search_html
-        assert 'class="card ai-card ai-advisor-card"' not in search_html
+        assert '<details class="ai-req-details ai-advisor-details ai-advisor-card"' in search_html
+        assert '<details class="ai-req-details ai-advisor-details ai-advisor-card" open' not in search_html
+        assert "KI-Suchkriterien" in search_html
+        assert "KI-Kaufberater" in search_html
 
         index_html = client.get("/").text
-        assert '<details class="ai-req-details"' in index_html
+        assert "KI-Suchkriterien (Gruppe)" in index_html
+        assert '<details class="ai-req-details">' in index_html
         assert '<details class="ai-req-details" open' not in index_html
-        assert "KI-Filterung" in index_html
-        assert 'class="card ai-card ai-advisor-card"' not in index_html
+        assert '<details class="ai-req-details ai-advisor-details ai-advisor-card"' in index_html
+        assert '<details class="ai-req-details ai-advisor-details ai-advisor-card" open' not in index_html
+        assert "KI-Kaufberater" in index_html
 
         new_html = client.get("/neue-suche").text
         assert '<div id="new-manual-pane">' in new_html

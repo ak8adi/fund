@@ -52,16 +52,24 @@
   <p class="muted" style="margin:4px 0 0">Das Mittel der verschwundenen Angebote zeigt am besten, wofür tatsächlich gekauft wird.</p>
 </details>
 {% endif %}
+{% if effective_req or (cfg and cfg.ai and cfg.ai.gemini_api_key and advisor_scope) %}
+<div class="ai-strip-group">
 {% if effective_req %}
 <details class="ai-req-details">
   <summary class="small ai-req-summary">
     <svg class="ai-sparkle" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/></svg>
-    <strong>KI-Filterung</strong>
+    <strong>KI-Suchkriterien</strong>
     <span class="ai-req-preview">{{ effective_req }}</span>
     <span class="ai-req-chev" aria-hidden="true">▾</span>
   </summary>
-  <div class="small ai-req-body">{{ effective_req }}</div>
+  <div class="small ai-req-body">
+    <div class="muted" style="margin-bottom:4px">Danach filtert &amp; bewertet die KI alle Angebote dieser Suche:</div>
+    {{ effective_req }}
+  </div>
 </details>
+{% endif %}
+{% include "_advisor.html" %}
+</div>
 {% endif %}
 <details class="card" id="bearbeiten">
   <summary>Suche bearbeiten</summary>
