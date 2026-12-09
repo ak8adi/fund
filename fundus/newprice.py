@@ -29,6 +29,7 @@ import re
 import statistics
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus, unquote, urlparse
 
@@ -39,14 +40,15 @@ from .config import get_config
 log = logging.getLogger(__name__)
 SEARCH_URL = "https://html.duckduckgo.com/html/?kl=ch-de&q={q}"
 MAX_AGE_DAYS = 7     # Neupreise schwanken (Aktionen, Black Friday): wöchentlich auffrischen
-MAX_SHOPS = 10
+MAX_SHOPS = 12
 COMPARE_RE = re.compile(r"https://www\.toppreise\.ch/(?:preisvergleich|produktserie)/")
 OUTLIER = 0.75   # günstigster Shop unter 75 % des zweitgünstigsten: nicht als Neupreis nehmen
 SUSPICIOUS = 0.5  # unter 50 % des Medians aller passenden Shops: Fake-Shop oder Fehlpreis, weglassen
 REFURB_QUERIES = ("{query} refurbished kaufen", "{query} refurbished mediamarkt")  # MediaMarkt: grösster CH-Anbieter
 SKIP_DOMAINS = ("ricardo.", "tutti.", "anibis.", "kleinanzeigen.", "ebay.", "willhaben.", "blocket.", "markt.de",
                 "youtube.", "facebook.", "instagram.", "reddit.", "pinterest.", "wikipedia.", "idealo.", "toppreise.",
-                "google.", "amazon.", "aliexpress.", "temu.")
+                "google.", "amazon.", "aliexpress.", "temu.", "duckduckgo.", "bing.", "yahoo.")
+_SKIP_PATH_RE = re.compile(r"/(?:collections|category|kategorie|kategorien|search|suche)(?:/|$)", re.I)
 
 SPECIAL_VERSIONS = ("foil", "foilbar", "kids", "kinder", "junior", "youth", "mini", "lite", "double", "doppel")
 TOPPREISE_SEARCH = "https://www.toppreise.ch/produktsuche?q={q}"
@@ -95,24 +97,30 @@ def search_links(query: str, skip: list[str] | None = None, compare: bool = Fals
     out: list[str] = []
     for raw in re.findall(r'uddg=([^&"]+)', page):
         url = unquote(raw).split("#")[0]
-        host = urlparse(url).netloc.lower()
-        if not host or url in out or url in (skip or []):
+        parsed = urlparse(url)
+        host = parsed.netloc.lower()
+        if not host or url in out or url in (skip or []) or "/y.js" in parsed.path:
             continue
         if compare != bool(COMPARE_RE.match(url)) or (not compare and any(d in host for d in SKIP_DOMAINS)):
+            continue
+        if not compare and _SKIP_PATH_RE.search(parsed.path):
             continue
         out.append(url)
     return out[:2 if compare else MAX_SHOPS]
 
 
 def _products(node):
-    """Alle schema.org-Produkte in einem JSON-LD-Baum."""
+    """Alle schema.org-Produkte in einem JSON-LD-Baum. Bei ProductGroup nicht in hasVariant hinabsteigen."""
     if isinstance(node, list):
         for n in node:
             yield from _products(n)
     elif isinstance(node, dict):
         types = node.get("@type")
         types = types if isinstance(types, list) else [types]
-        if "Product" in types or "ProductGroup" in types:
+        if "ProductGroup" in types:
+            yield node
+            return
+        if "Product" in types:
             yield node
         for key in ("@graph", "mainEntity", "hasVariant"):
             if key in node:
@@ -155,11 +163,33 @@ def _shipping(offer: dict) -> tuple[float, str] | None:
     return rates[0][1], rates[0][2]
 
 
+def _brand_name(node: dict) -> str:
+    b = node.get("brand")
+    if isinstance(b, list) and b:
+        b = b[0]
+    if isinstance(b, dict):
+        return str(b.get("name") or "").strip()
+    return str(b).strip() if isinstance(b, str) else ""
+
+
+def _with_brand(name: str, brand: str) -> str:
+    name = (name or "").strip()
+    brand = (brand or "").strip()
+    if brand and name and brand.lower() not in name.lower():
+        return f"{brand} {name}"
+    return name or brand
+
+
 def _offer_price(offers, page_url: str | None = None) -> tuple | None:
-    """(Preis, Währung, Zustand, lieferbar) des Angebots, das die Seite zeigt: das mit der Seiten-URL, sonst das
-    günstigste lieferbare, sonst das günstigste. «lowPrice» (ab-Preis über Varianten) nur als letzte Wahl."""
+    """(Preis, Währung, Zustand, lieferbar, Versand, Varianten-Name) des Angebots, das die Seite zeigt:
+    das mit der Seiten-URL, sonst das günstigste lieferbare (InStock vor unbekannt vor ausverkauft),
+    sonst das günstigste. «lowPrice» (ab-Preis über Varianten) nur als letzte Wahl."""
     found = []
-    for o in offers if isinstance(offers, list) else [offers]:
+    for item in offers if isinstance(offers, list) else [offers]:
+        if isinstance(item, tuple):
+            o, vname, vurl = item
+        else:
+            o, vname, vurl = item, None, None
         if not isinstance(o, dict):
             continue
         price = o.get("price")
@@ -173,33 +203,60 @@ def _offer_price(offers, page_url: str | None = None) -> tuple | None:
             continue
         if value > 0:
             cond = str(o.get("itemCondition") or "").rsplit("/", 1)[-1]
-            same_page = bool(page_url and o.get("url") and str(o["url"]).split("?")[0].rstrip("/") == page_url.split("?")[0].rstrip("/"))
+            cand_url = o.get("url") or vurl
+            same_page = bool(page_url and cand_url and str(cand_url).split("?")[0].rstrip("/") == page_url.split("?")[0].rstrip("/"))
             found.append({"value": value, "cur": str(o.get("priceCurrency") or "").upper(), "cond": cond,
                           "avail": _availability(o.get("availability")), "same": same_page, "low": low,
-                          "ship": _shipping(o)})
+                          "ship": _shipping(o), "vname": vname})
     if not found:
         return None
     best = (next((f for f in found if f["same"]), None)
-            or min((f for f in found if f["avail"] is not False and not f["low"]), key=lambda f: f["value"], default=None)
-            or min(found, key=lambda f: (f["low"], f["value"])))
-    return best["value"], best["cur"], best["cond"], best["avail"], best["ship"]
+            or min(found, key=lambda f: (f["avail"] is False, f["avail"] is None, f["low"], f["value"])))
+    return best["value"], best["cur"], best["cond"], best["avail"], best["ship"], best["vname"]
 
 
-def extract_offer(html: str, url: str | None = None) -> dict | None:
+def _meta_content(html_str: str, names: str) -> str | None:
+    pat1 = rf'<meta[^>]+(?:property|name|itemprop)=["\'](?:{names})["\'][^>]+content=["\']([^"\']+)["\']'
+    pat2 = rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name|itemprop)=["\'](?:{names})["\']'
+    for pat in (pat1, pat2):
+        m = re.search(pat, html_str, re.S | re.I)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def extract_offer(html_str: str, url: str | None = None) -> dict | None:
     """Hauptprodukt einer Shopseite: Name, Preis, Währung, Zustand, lieferbar.
     Seiten mit mehreren verschiedenen Produkten (Kategorien, Suchtreffer) gelten nicht als Produktseite –
     sonst landet der Link auf einer Liste und der Preis gehört zu irgendeinem anderen Produkt."""
     products = []
-    for block in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S | re.I):
+    for block in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html_str, re.S | re.I):
         try:
             data = json.loads(block.strip())
         except ValueError:
             continue
         for p in _products(data):
-            offer = _offer_price(p.get("offers"), url) or _offer_price(
-                [v.get("offers") for v in p.get("hasVariant", []) if isinstance(v, dict)], url)
+            brand = _brand_name(p)
+            offer = _offer_price(p.get("offers"), url)
+            if not offer and isinstance(p.get("hasVariant"), list):
+                var_offers = []
+                for v in p["hasVariant"]:
+                    if not isinstance(v, dict):
+                        continue
+                    vo = v.get("offers")
+                    vname = _with_brand(str(v.get("name") or ""), _brand_name(v) or brand)
+                    for item in (vo if isinstance(vo, list) else [vo]):
+                        if isinstance(item, dict):
+                            var_offers.append((item, vname, v.get("url")))
+                offer = _offer_price(var_offers, url)
             if offer:
-                products.append((str(p.get("name") or "")[:120], offer))
+                group_name = _with_brand(str(p.get("name") or ""), brand)
+                vname = str(offer[5] or "").strip()
+                if vname and group_name and group_name.split()[0].lower() not in vname.lower():
+                    base_name = f"{group_name} ({vname})"
+                else:
+                    base_name = vname or group_name
+                products.append((_with_brand(base_name, brand)[:120], offer[:5]))
     names = {n.lower() for n, _ in products if n}
     if len(names) > 3 and not (url and COMPARE_RE.match(url)):
         return None  # Liste mehrerer Produkte
@@ -209,17 +266,27 @@ def extract_offer(html: str, url: str | None = None) -> dict | None:
         if offer[4]:
             out["shipping"], out["shipping_currency"] = offer[4]
         return out
-    amount = re.search(r'<meta[^>]+(?:product:price:amount|og:price:amount)[^>]+content="([\d.,]+)"', html)
-    currency = re.search(r'<meta[^>]+(?:product:price:currency|og:price:currency)[^>]+content="([A-Za-z]{3})"', html)
-    title = re.search(r'<meta[^>]+og:title[^>]+content="([^"]+)"', html)
-    avail = re.search(r'<meta[^>]+(?:product:availability|og:availability)[^>]+content="([^"]+)"', html)
+    amount = _meta_content(html_str, "product:price:amount|og:price:amount|price")
+    currency = _meta_content(html_str, "product:price:currency|og:price:currency|priceCurrency")
+    title = _meta_content(html_str, "og:title")
+    if not title:
+        mt = re.search(r"<title[^>]*>(.*?)</title>", html_str, re.S | re.I)
+        title = mt.group(1).strip() if mt else ""
+    avail = _meta_content(html_str, "product:availability|og:availability|availability")
+    if not amount:
+        mi = re.search(r'<[^>]+itemprop=["\']price["\'][^>]*>\s*([^<]+)<', html_str, re.S | re.I)
+        if mi:
+            amount = mi.group(1).strip()
     if amount and currency:
-        try:
-            return {"name": (title.group(1) if title else "")[:120], "price": float(amount.group(1).replace(",", ".")),
-                    "currency": currency.group(1).upper(), "condition": "",
-                    "available": _availability(avail.group(1).replace(" ", "")) if avail else None}
-        except ValueError:
-            return None
+        m_num = re.search(r"\d[\d'’.,]*", amount)
+        if m_num:
+            try:
+                val = float(m_num.group(0).replace("'", "").replace("’", "").replace(",", "."))
+                if val > 0:
+                    return {"name": title[:120], "price": val, "currency": currency.upper()[:3], "condition": "",
+                            "available": _availability(avail.replace(" ", "")) if avail else None}
+            except ValueError:
+                return None
     return None
 
 
@@ -305,28 +372,48 @@ def compare_offers(query: str) -> list[dict]:
 
 def find_offers(query: str, skip: list[str] | None = None, compare: bool = False,
                 urls: list[str] | None = None) -> list[dict]:
-    """Shopangebote mit Preis in CHF (noch ungeprüft). urls: diese Seiten direkt lesen statt zu suchen."""
+    """Shopangebote mit Preis in CHF (noch ungeprüft). urls: diese Seiten direkt lesen statt zu suchen.
+    Unabhängige Shop-Domains werden parallel geladen, innerhalb derselben Domain mit kurzer Pause sequentiell."""
     rates = fx_rates.rates(get_config())
+    candidates = urls if urls is not None else search_links(query, skip, compare)
+    by_host: dict[str, list[str]] = {}
+    for url in candidates:
+        by_host.setdefault(urlparse(url).netloc.lower(), []).append(url)
+
+    def _fetch_host(host_urls: list[str]) -> list[dict]:
+        out: list[dict] = []
+        for idx, url in enumerate(host_urls):
+            if idx > 0:
+                time.sleep(0.5)
+            try:
+                offer = extract_offer(fetch_html(url, "http"), url)
+            except Exception as exc:
+                log.info("Shopseite %s nicht lesbar: %s", url, exc)
+                continue
+            if not offer or not offer["name"] or offer["price"] < 5:
+                continue
+            offer["name"] = html.unescape(offer["name"]).strip()
+            cur = offer["currency"] or "CHF"
+            if cur not in rates:
+                continue
+            ship_cur = offer.get("shipping_currency") or cur
+            out.append({**offer, "currency": cur, "url": url, "shop": urlparse(url).netloc.removeprefix("www."),
+                        "price_chf": round(offer["price"] * rates[cur], 2),
+                        "shipping_chf": round(offer["shipping"] * rates[ship_cur], 2)
+                        if offer.get("shipping") is not None and ship_cur in rates else None})
+        return out
+
+    if len(by_host) <= 1:
+        offers: list[dict] = []
+        for host_urls in by_host.values():
+            offers.extend(_fetch_host(host_urls))
+        return offers
+
     offers = []
-    for url in urls if urls is not None else search_links(query, skip, compare):
-        try:
-            offer = extract_offer(fetch_html(url, "http"), url)
-        except Exception as exc:
-            log.info("Shopseite %s nicht lesbar: %s", url, exc)
-            continue
-        finally:
-            time.sleep(0.5)
-        if not offer or not offer["name"] or offer["price"] < 5:
-            continue
-        offer["name"] = html.unescape(offer["name"]).strip()
-        cur = offer["currency"] or "CHF"
-        if cur not in rates:
-            continue
-        ship_cur = offer.get("shipping_currency") or cur
-        offers.append({**offer, "currency": cur, "url": url, "shop": urlparse(url).netloc.removeprefix("www."),
-                       "price_chf": round(offer["price"] * rates[cur], 2),
-                       "shipping_chf": round(offer["shipping"] * rates[ship_cur], 2)
-                       if offer.get("shipping") is not None and ship_cur in rates else None})
+    with ThreadPoolExecutor(max_workers=min(6, len(by_host))) as pool:
+        futs = [pool.submit(_fetch_host, host_urls) for host_urls in by_host.values()]
+        for fut in as_completed(futs):
+            offers.extend(fut.result())
     return offers
 
 
@@ -352,7 +439,7 @@ def lookup(query: str, exclude: list[str] | None = None, known_urls: list[str] |
     known_urls: Shopseiten, die beim letzten Mal passten – sie werden direkt wieder gelesen. Die Websuche liefert
     nicht jedes Mal dieselben Shops; ohne das springt der Neupreis von Lauf zu Lauf (389 → 455 CHF), obwohl der
     günstige Shop noch da ist."""
-    from .ai import _gemini_json
+    from .ai import MODELS_SMART, _gemini_json
     from .matching import excluded
     api_key = get_config().get("ai", {}).get("gemini_api_key")
     if not api_key:
@@ -363,8 +450,9 @@ def lookup(query: str, exclude: list[str] | None = None, known_urls: list[str] |
         offers += find_offers(query, urls=sticky)
     try:
         offers += find_offers(f"{query} kaufen", [o["url"] for o in offers])  # Fachgeschäfte ausserhalb der Preisvergleiche
-        # zweiter Wortlaut immer: jede Suche zeigt andere Shops, und ein übersehener günstiger Shop verfälscht das Urteil
+        # zweiter Wortlaut & CH-Shops immer: jede Suche zeigt andere Shops, und Schweizer Direktshops fehlen sonst oft
         offers += find_offers(f"{query} preis schweiz", [o["url"] for o in offers])
+        offers += find_offers(f"{query} site:.ch", [o["url"] for o in offers])
         if len(offers) < 8:
             offers += find_offers(f"{query} online shop", [o["url"] for o in offers])
     except Exception as exc:
@@ -388,7 +476,7 @@ def lookup(query: str, exclude: list[str] | None = None, known_urls: list[str] |
                      for i, o in enumerate(offers)) or "(keine Shopseiten gefunden)"
     r = _gemini_json(PROMPT.format(query=query, rows=rows),
                      "Du prüfst Produktseiten für einen Preisvergleich. Antworte nur mit JSON.", api_key,
-                     ("gemini-3.7-flash", "gemini-3.5-flash-lite"))  # selten, aber heikel: stärkeres Modell zuerst
+                     MODELS_SMART)
     r = r[0] if isinstance(r, list) and r else r
     if not isinstance(r, dict):
         return None
@@ -482,8 +570,36 @@ def lookup(query: str, exclude: list[str] | None = None, known_urls: list[str] |
         note += f" · Nachfolger {successor_name} ab {round(successor[0]['price_chf'])} CHF"
     if refurb:
         note += f" · erneuert ab {round(refurb[0]['price_chf'])} CHF bei {refurb[0]['shop']}"
-    keep = [kept(o, "neu") for o in (in_stock + sold_out)[:12]] + extra
+    keep = [kept(o, "neu") for o in _diversify(in_stock + sold_out, max_per_shop=2, limit=12)] + extra
     return {"price": price, "note": note, "offers": keep, "size": size, "weight": weight}
+
+
+def _diversify(offers: list[dict], max_per_shop: int = 2, limit: int = 12) -> list[dict]:
+    """Begrenzt Einträge pro Shop (verhindert z.B. 10 geizhals-Farbvarianten vor CH-Shops) und behält das günstigste CH-Angebot."""
+    out: list[dict] = []
+    seen_ids: set[int] = set()
+    counts: dict[str, int] = {}
+    for o in offers:
+        if len(out) >= limit:
+            break
+        shop = o.get("shop") or ""
+        if counts.get(shop, 0) < max_per_shop:
+            out.append(o)
+            seen_ids.add(id(o))
+            counts[shop] = counts.get(shop, 0) + 1
+    best_ch = next((o for o in offers if o.get("available") is not False and shop_country(o["url"], o.get("currency")) == "CH"), None)
+    if best_ch and not any(o.get("available") is not False and shop_country(o["url"], o.get("currency")) == "CH" for o in out):
+        if len(out) >= limit:
+            seen_ids.discard(id(out.pop()))
+        out.append(best_ch)
+        seen_ids.add(id(best_ch))
+    for o in offers:
+        if len(out) >= limit:
+            break
+        if id(o) not in seen_ids:
+            out.append(o)
+            seen_ids.add(id(o))
+    return out
 
 
 def plausible(offers: list[dict], all_matched: list[dict]) -> list[dict]:

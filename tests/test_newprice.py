@@ -123,3 +123,82 @@ def test_all_prices_marked_when_size_is_only_known_elsewhere(monkeypatch):
     r = _lookup(monkeypatch, offers, {"match": [0, 1], "refurb": [2], "product": "Rebel SLS 8"}, query="duotone rebel sls 8")
     assert r["price"] == 1316 and "ab-Preis" in r["note"]
     assert all(o["approx"] for o in r["offers"] if o["kind"] == "neu")
+
+
+def test_extract_offer_product_group_with_many_variants():
+    import json
+    pg = {
+        "@context": "https://schema.org",
+        "@type": "ProductGroup",
+        "name": "magic Majestic Windeleimer",
+        "brand": {"@type": "Brand", "name": "magic"},
+        "hasVariant": [
+            {
+                "@type": "Product",
+                "name": "magic Majestic Windeleimer – beige",
+                "url": "https://www.4mybaby.ch/magic-majestic-windeleimer-SW18092.1-beige",
+                "offers": {
+                    "@type": "Offer",
+                    "price": 40.5,
+                    "priceCurrency": "CHF",
+                    "availability": "https://schema.org/InStock",
+                    "shippingDetails": {"shippingRate": {"value": 6.9, "currency": "CHF"}, "shippingDestination": {"addressCountry": "CH"}},
+                },
+            },
+            {"@type": "Product", "name": "magic Majestic Windeleimer – graphite", "offers": {"price": 42.0, "priceCurrency": "CHF", "availability": "https://schema.org/InStock"}},
+            {"@type": "Product", "name": "magic Majestic Windeleimer – white", "offers": {"price": 50.9, "priceCurrency": "CHF", "availability": "https://schema.org/BackOrder"}},
+            {"@type": "Product", "name": "magic Majestic Windeleimer – concrete", "offers": {"price": 54.95, "priceCurrency": "CHF", "availability": "https://schema.org/BackOrder"}},
+            {"@type": "Product", "name": "magic Majestic Windeleimer – lichen", "offers": {"price": 53.9, "priceCurrency": "CHF", "availability": "https://schema.org/InStock"}},
+        ],
+    }
+    html = f'<script type="application/ld+json">{json.dumps(pg)}</script>'
+    off = newprice.extract_offer(html, "https://www.4mybaby.ch/magic-majestic-windeleimer-SW18092")
+    assert off is not None
+    assert off["price"] == 40.5 and off["currency"] == "CHF"
+    assert off["available"] is True and off["shipping"] == 6.9
+    assert "magic" in off["name"].lower()
+
+
+def test_extract_offer_prepends_brand_from_json_ld():
+    import json
+    prod = {
+        "@type": "Product",
+        "name": "Windeleimer",
+        "brand": {"@type": "Brand", "name": "Ubbi"},
+        "offers": {"price": 79.9, "priceCurrency": "CHF", "availability": "InStock"},
+    }
+    html = f'<script type="application/ld+json">{json.dumps(prod)}</script>'
+    off = newprice.extract_offer(html, "https://www.galaxus.ch/de/s10/product/ubbi-windeleimer-1")
+    assert off is not None and off["name"] == "Ubbi Windeleimer"
+
+
+def test_search_links_skips_ddg_ads_and_category_pages(monkeypatch):
+    from urllib.parse import quote_plus
+    urls = [
+        "https://duckduckgo.com/y.js?ad_domain=brack.ch&ad_provider=bingv7aa",
+        "https://mysnowflake.ch/collections/charlie-crane",
+        "https://www.mediamarkt.ch/de/category/macbook-air-750535.html",
+        "https://www.4mybaby.ch/magic-majestic-windeleimer-SW18092",
+        "https://www.galaxus.ch/de/s10/product/magic-windeleimer-majestic-windeleimer-39904397",
+    ]
+    html = " ".join(f'<a href="//duckduckgo.com/l/?uddg={quote_plus(u)}">x</a>' for u in urls)
+    monkeypatch.setattr(newprice, "fetch_html", lambda url, fetcher: html)
+    got = newprice.search_links("Magic Majestic Windeleimer")
+    assert got == [
+        "https://www.4mybaby.ch/magic-majestic-windeleimer-SW18092",
+        "https://www.galaxus.ch/de/s10/product/magic-windeleimer-majestic-windeleimer-39904397",
+    ]
+
+
+def test_diversify_keeps_swiss_shops_alongside_geizhals_variants(monkeypatch):
+    offers = [_offer("geizhals.de", f"Magic Majestic Variante {i}", 35.0 + i * 0.5, currency="EUR",
+                     price_chf=(35.0 + i * 0.5) * 0.94, url=f"https://geizhals.de/{i}") for i in range(10)]
+    offers.append(_offer("4mybaby.ch", "Magic Majestic Windeleimer", 40.5, currency="CHF", price_chf=40.5,
+                         url="https://www.4mybaby.ch/magic-majestic-windeleimer-SW18092"))
+    offers.append(_offer("galaxus.ch", "Magic Windeleimer Majestic", 45.5, currency="CHF", price_chf=45.5,
+                         url="https://www.galaxus.ch/de/s10/product/magic-windeleimer-majestic-windeleimer-39904397"))
+    r = _lookup(monkeypatch, offers, {"match": list(range(12)), "product": "Magic Majestic Windeleimer"},
+                query="Magic Majestic Windeleimer")
+    shops = [o["shop"] for o in r["offers"]]
+    assert "4mybaby.ch" in shops and "galaxus.ch" in shops
+    assert shops.count("geizhals.de") <= 10 and shops[:4].count("geizhals.de") <= 2
