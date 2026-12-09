@@ -364,11 +364,11 @@ def test_compact_ai_ui_collapsed_defaults():
         assert '<details class="ai-req-details" open' not in search_html
         assert '<details class="ai-req-details ai-advisor-details ai-advisor-card"' in search_html
         assert '<details class="ai-req-details ai-advisor-details ai-advisor-card" open' not in search_html
-        assert "KI-Suchkriterien" in search_html
+        assert "KI-Filterung" in search_html
         assert "KI-Kaufberater" in search_html
 
         index_html = client.get("/").text
-        assert "KI-Suchkriterien (Gruppe)" in index_html
+        assert "KI-Filterung (Gruppe)" in index_html
         assert '<details class="ai-req-details">' in index_html
         assert '<details class="ai-req-details" open' not in index_html
         assert '<details class="ai-req-details ai-advisor-details ai-advisor-card"' in index_html
