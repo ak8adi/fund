@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -54,6 +55,39 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Fund", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+class _Gzip(GZipMiddleware):
+    """Seiten komprimiert ausliefern (die Übersicht hat ~190 KB HTML) – ausser der APK, die ist schon gepackt und
+    der Updater der App braucht ihre Länge."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") == "/app.apk":
+            await self.app(scope, receive, send)
+        else:
+            await super().__call__(scope, receive, send)
+
+
+app.add_middleware(_Gzip, minimum_size=1024)
+_STATIC_V: dict[str, tuple[tuple[int, int], str]] = {}
+
+
+def static_url(name: str) -> str:
+    """Adresse einer Datei unter /static mit Kennung ihres Inhalts: so darf das Handy sie dauerhaft behalten (siehe
+    fresh_pages) und holt nach einer Änderung trotzdem sofort die neue Fassung – keine Versionsnummern von Hand."""
+    path = HERE / "static" / name
+    try:
+        st = path.stat()
+    except OSError:
+        return f"/static/{name}"
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _STATIC_V.get(name)
+    if not hit or hit[0] != key:
+        hit = _STATIC_V[name] = (key, hashlib.sha256(path.read_bytes()).hexdigest()[:10])
+    return f"/static/{name}?v={hit[1]}"
+
+
+templates.env.globals["static_url"] = static_url
 APP_MARKER = "FundusApp"   # steht im User-Agent der Android-App (android/), schaltet die App-Ansicht ein
 APK_PATH = HERE.parent.parent / "android" / "fundus.apk"
 _APK_HASH_CACHE: dict[tuple[str, int, int], str] = {}
@@ -83,6 +117,13 @@ async def fresh_pages(request: Request, call_next):
     resp = await call_next(request)
     if resp.headers.get("content-type", "").startswith("text/html"):
         resp.headers["Cache-Control"] = "no-cache"
+    elif request.url.path.startswith("/static/") and resp.status_code == 200:
+        # mit Inhaltskennung (static_url): für immer gültig; ohne: bei jedem Aufruf kurz nachfragen statt raten
+        versioned = "v" in request.query_params
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "no-cache"
+    if request.method == "POST":   # nach Änderungen die Auswertungen im Hintergrund auffrischen (views.py)
+        from .. import views
+        views.refresh_async()
     return resp
 
 
@@ -243,7 +284,7 @@ def _go_page(listing: dict, status: str) -> HTMLResponse:
             "reserved": "ist laut Plattform reserviert."}[status]
     from html import escape
     return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<link rel="stylesheet" href="/static/style.css?v=23"><title>Fund</title>
+<link rel="stylesheet" href="{static_url('style.css')}"><title>Fund</title>
 <main class="wrap" style="max-width:560px;margin:12vh auto;padding:0 16px">
 <div class="card"><h2 style="margin-top:0">{escape(listing['title'])}</h2>
 <p>Dieses Inserat {text}</p>
@@ -324,7 +365,7 @@ def index(request: Request):
     from .. import views
     db.expire_ended_listings()
     searches = db.list_searches()  # eigene Reihenfolge (per Ziehen in der Übersicht)
-    rows = [(s, views.build(s["id"])) for s in searches]
+    rows = views.build_all(searches)
     blocks = views.grouped(rows)
     gs_map = db.all_group_settings()
     for b in blocks:
@@ -641,7 +682,8 @@ def show_search(request: Request, sid: int):
         advisor_messages=db.list_advisor_messages(scope, limit=20),
         watching=watching, img_progress={"done": img_done, "total": img_total},
     ))
-    db.mark_seen(sid)  # nach dem Rendern: «neu»-Markierung ist jetzt angeschaut
+    if db.mark_seen(sid):  # nach dem Rendern: «neu»-Markierung ist jetzt angeschaut
+        views.refresh_async()  # … und die Übersicht findet beim Zurückgehen schon die neue Auswertung
     return resp
 
 @app.get("/search/{sid}/fresh")

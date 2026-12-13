@@ -125,3 +125,5 @@ def save_settings(section: str, values: dict[str, Any]) -> None:
     user.setdefault(section, {}).update(values)
     path.write_text(yaml.safe_dump(user, allow_unicode=True, sort_keys=False), encoding="utf-8")
     cfg[section].update(values)
+    from . import db
+    db.bump()   # Lieferadressen, Versandschätzung, Kurse … fliessen in die Auswertung aller Suchen ein

@@ -99,25 +99,79 @@ def db_path() -> Path:
     return Path(get_config()["data_dir"]) / "fundus.db"
 
 
-_writes = 0   # zählt Schreibvorgänge dieses Prozesses – Zwischenspeicher (views.build) gelten nur für einen Stand
+_writes = 0   # zählt Änderungen, die ALLE Suchen betreffen (Orte/Fahrzeiten, Einstellungen) – siehe bump()
+
+
+def bump() -> None:
+    """Alle Auswertungen (views.build) verfallen lassen: für Änderungen ausserhalb von Suchen, Treffern und Inseraten."""
+    global _writes
+    _writes += 1
 
 
 def version() -> tuple[str, int]:
-    """Kennung des Datenstands: ändert sich mit jedem Schreibvorgang (und mit der Datenbankdatei, z.B. in Tests)."""
+    """Kennung des gemeinsamen Datenstands: Datenbankdatei (wechselt z.B. in Tests) und Zähler aus bump().
+    Was sich an einer einzelnen Suche ändert, zählt die Datenbank selbst – siehe build_stamp()."""
     return str(db_path()), _writes
+
+
+# Datenstand je Suche: Trigger zählen jede Änderung an der Suche, ihren Treffern und deren Inseraten. So verfällt
+# beim Öffnen einer Suche, beim Verfügbarkeits-Check oder bei einem Gebot nur die Auswertung der betroffenen Suchen –
+# vorher warf jeder Schreibvorgang (auch der Meldungs-Abruf der App) die Auswertung ALLER Suchen weg, und die
+# Übersicht rechnete bei fast jedem Öffnen sekundenlang neu. Gilt auch für Schreibvorgänge anderer Prozesse (CLI, MCP).
+# Bewusst ohne «OR REPLACE/IGNORE»: in einem Trigger gilt sonst die Konfliktregel der auslösenden Anweisung.
+_STAMP = """INSERT INTO build_stamp (search_id, n) SELECT DISTINCT {ids}, 0 {src}
+              {link} NOT EXISTS (SELECT 1 FROM build_stamp b WHERE b.search_id = {ids});
+            UPDATE build_stamp SET n = n + 1 WHERE search_id IN (SELECT {ids} {src})"""
+_STAMP_HIT = _STAMP.format(ids="{row}.search_id", src="", link="WHERE")
+_STAMP_SEARCH = _STAMP.format(ids="{row}.id", src="", link="WHERE")
+_STAMP_LISTING = _STAMP.format(ids="h.search_id", src="FROM hits h WHERE h.listing_key = {row}.key", link="AND")
+STAMP_SCHEMA = "\n".join(
+    ["CREATE TABLE IF NOT EXISTS build_stamp (search_id INTEGER PRIMARY KEY, n INTEGER NOT NULL);",
+     "CREATE INDEX IF NOT EXISTS hits_listing ON hits(listing_key);",
+     # expire_ended_listings() läuft bei jedem Seitenaufruf: ohne Index las es jedes Mal alle Inserate
+     "CREATE INDEX IF NOT EXISTS listings_ends ON listings(ends_at) WHERE gone_at IS NULL AND ends_at IS NOT NULL;"] +
+    [f"CREATE TRIGGER IF NOT EXISTS stamp_{table}_{name} {when} ON {table} BEGIN {body.format(row=row)}; END;"
+     for table, body in (("hits", _STAMP_HIT), ("searches", _STAMP_SEARCH), ("listings", _STAMP_LISTING))
+     for name, when, row in (("ins", "AFTER INSERT", "NEW"), ("upd", "AFTER UPDATE", "NEW"), ("del", "BEFORE DELETE", "OLD"))])
+
+
+def build_stamp(search_id: int) -> int:
+    """Zählerstand einer Suche: ändert sich, sobald sich an ihr, ihren Treffern oder deren Inseraten etwas ändert."""
+    with connect() as c:
+        r = c.execute("SELECT n FROM build_stamp WHERE search_id = ?", (search_id,)).fetchone()
+        return r["n"] if r else 0
+
+
+def build_stamps() -> dict[int, int]:
+    with connect() as c:
+        return {r["search_id"]: r["n"] for r in c.execute("SELECT search_id, n FROM build_stamp")}
+
+
+_memo: dict = {}
+MEMO_MAX_AGE = 60   # Sekunden – Sicherheitsnetz, falls die Datenbankdatei von aussen ersetzt wird
+
+
+def _memoized(name: str, compute):
+    """Ergebnis einer Zähl-Abfrage über Suchen, Treffer und Inserate behalten, solange sich an keiner Suche etwas
+    geändert hat (Zählerstände aus den Triggern). Jede Seite braucht diese Zahlen, sie kosten sonst je ~30 ms."""
+    import time
+    key = (version(), tuple(sorted(build_stamps().items())))   # Stand VOR dem Rechnen: spätere Änderung → neu
+    hit = _memo.get(name)
+    if hit and hit[0] == key and time.monotonic() - hit[1] < MEMO_MAX_AGE:
+        return hit[2]
+    value = compute()
+    _memo[name] = (key, time.monotonic(), value)
+    return value
 
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
-    global _writes
     conn = sqlite3.connect(db_path(), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
         conn.commit()
-        if conn.total_changes:
-            _writes += 1
     finally:
         conn.close()
 
@@ -346,6 +400,7 @@ def init_db() -> None:
         if "model" not in msg_cols:
             c.execute("ALTER TABLE advisor_messages ADD COLUMN model TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS advisor_msg_scope ON advisor_messages(scope_key, id)")
+        c.executescript(STAMP_SCHEMA)   # zuletzt: braucht die fertigen Tabellen
 
 
 # ---------- Suchen ----------
@@ -355,17 +410,17 @@ RELEVANT = "h.hidden = 0 AND (h.ai_relevant IS NULL OR h.ai_relevant = 1) AND l.
 
 
 def list_searches(active_only: bool = False) -> list[dict]:
-    sql = f"""SELECT s.*,
-                    (SELECT COUNT(*) FROM hits h JOIN listings l ON l.key = h.listing_key
-                      WHERE h.search_id = s.id AND {RELEVANT}) AS total,
-                    (SELECT COUNT(*) FROM hits h JOIN listings l ON l.key = h.listing_key
-                      WHERE h.search_id = s.id AND h.is_new = 1 AND {RELEVANT}) AS unseen
-             FROM searches s"""
-    if active_only:
-        sql += " WHERE s.active = 1"
-    sql += " ORDER BY s.position IS NULL, s.position, s.active DESC, s.created_at DESC"  # eigene Reihenfolge zuerst
-    with connect() as c:
-        return [_search_row(r) for r in c.execute(sql)]
+    def rows() -> list[dict]:
+        sql = f"""SELECT s.*, COALESCE(n.total, 0) AS total, COALESCE(n.unseen, 0) AS unseen
+                 FROM searches s
+                 LEFT JOIN (SELECT h.search_id, COUNT(*) AS total, SUM(h.is_new = 1) AS unseen
+                              FROM hits h JOIN listings l ON l.key = h.listing_key
+                             WHERE {RELEVANT} GROUP BY h.search_id) n ON n.search_id = s.id
+                 ORDER BY s.position IS NULL, s.position, s.active DESC, s.created_at DESC"""  # eigene Reihenfolge zuerst
+        with connect() as c:
+            return [dict(r) for r in c.execute(sql)]
+    # jeder Aufrufer bekommt eigene Dicts (_search_row kopiert) – die gemerkten Zeilen bleiben unverändert
+    return [_search_row(r) for r in _memoized("searches", rows) if r["active"] or not active_only]
 
 
 def get_search(search_id: int) -> dict | None:
@@ -452,6 +507,7 @@ def geo_put(query: str, lat: float | None, lon: float | None, minutes: int | Non
         c.execute("INSERT OR REPLACE INTO geo (query, lat, lon, minutes, checked_at) VALUES (?,?,?,?,?)",
                   (query, lat, lon, minutes, now()))
     _geo["path"] = None  # beim nächsten Lesen neu laden
+    bump()               # Fahrzeit/Gebiet fliessen in die Auswertung aller Suchen ein
 
 
 def set_search_sort(search_id: int, sort_by: str) -> None:
@@ -800,13 +856,15 @@ def set_hit_image_result(search_id: int, key: str, prompt: str, note: str | None
 
 def get_ai_progress() -> tuple[int, int]:
     """(bewertet, gesamt) über alle sichtbaren Treffer."""
-    with connect() as c:
-        row = c.execute(  # nur was die KI überhaupt prüft: aktive Suchen, noch verfügbare Inserate
-            """SELECT COUNT(*) AS total, SUM(h.ai_relevant IS NOT NULL) AS evaluated
-               FROM hits h JOIN listings l ON l.key = h.listing_key JOIN searches s ON s.id = h.search_id
-               WHERE h.hidden = 0 AND s.active = 1 AND l.gone_at IS NULL"""
-        ).fetchone()
-        return int(row["evaluated"] or 0), int(row["total"] or 0)
+    def count() -> tuple[int, int]:
+        with connect() as c:
+            row = c.execute(  # nur was die KI überhaupt prüft: aktive Suchen, noch verfügbare Inserate
+                """SELECT COUNT(*) AS total, SUM(h.ai_relevant IS NOT NULL) AS evaluated
+                   FROM hits h JOIN listings l ON l.key = h.listing_key JOIN searches s ON s.id = h.search_id
+                   WHERE h.hidden = 0 AND s.active = 1 AND l.gone_at IS NULL"""
+            ).fetchone()
+            return int(row["evaluated"] or 0), int(row["total"] or 0)
+    return _memoized("ai_progress", count)
 
 
 def add_hit(search_id: int, listing_key: str, is_new: bool, baseline: bool = False) -> bool:
@@ -1004,9 +1062,10 @@ def get_listing(key: str) -> dict | None:
         return _listing_row(r) if r else None
 
 
-def mark_seen(search_id: int) -> None:
+def mark_seen(search_id: int) -> int:
+    """Alle Treffer der Suche als gesehen markieren; liefert, wie viele neu waren (0 = nichts geschrieben)."""
     with connect() as c:
-        c.execute("UPDATE hits SET is_new = 0 WHERE search_id = ?", (search_id,))
+        return c.execute("UPDATE hits SET is_new = 0 WHERE is_new = 1 AND search_id = ?", (search_id,)).rowcount
 
 
 def mark_seen_many(search_ids: list[int]) -> None:

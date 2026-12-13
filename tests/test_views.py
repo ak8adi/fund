@@ -131,11 +131,45 @@ def test_groups_and_gemini_export():
 
 
 def test_overview_is_cached_until_data_changes():
-    sid = db.save_search({"query": "x"})
-    a = views.build(sid)
+    """Eine Auswertung gilt, bis sich an IHRER Suche, deren Treffern oder Inseraten etwas ändert – andere Suchen und
+    belanglose Schreibvorgänge (z.B. der Meldungs-Abruf der App) lassen sie stehen."""
+    sid, other = db.save_search({"query": "x"}), db.save_search({"query": "y"})
+    a, b = views.build(sid), views.build(other)
     assert views.build(sid) is a                    # gleicher Datenstand: aus dem Zwischenspeicher
-    db.kv_set("irgendwas", "1")
-    assert views.build(sid) is not a                # nach einem Schreibvorgang neu gerechnet
+    db.kv_set("app_seen", "1")
+    assert views.build(sid) is a and views.build(other) is b
+
+    l = Listing(platform="tutti", external_id="1", title="x eins", url="https://x/1", price=100)
+    db.upsert_listing(l, "ok", [])
+    assert views.build(sid) is a                    # Inserat ohne Treffer: gehört noch zu keiner Suche
+    db.add_hit(sid, l.key, True)
+    a2 = views.build(sid)
+    assert a2 is not a and views.build(other) is b  # neuer Treffer: nur diese Suche neu
+    db.update_listing_price(l.key, 90)
+    a3 = views.build(sid)
+    assert a3 is not a2 and views.build(other) is b # Preis des Inserats geändert
+    assert db.mark_seen(sid) == 1
+    a4 = views.build(sid)
+    assert a4 is not a3
+    assert db.mark_seen(sid) == 0 and views.build(sid) is a4   # nichts mehr neu: nichts geschrieben
+    db.save_search({"query": "y", "max_price": 50}, other)
+    assert views.build(other) is not b and views.build(sid) is a4
+    b2 = views.build(other)
+    db.geo_put("irgendwo|CH", 47.5, 8.7, 12)        # Orte/Fahrzeiten gelten für alle Suchen
+    assert views.build(sid) is not a4 and views.build(other) is not b2
+
+
+def test_refresh_rebuilds_only_stale_searches():
+    sid, other = db.save_search({"query": "x"}), db.save_search({"query": "y"})
+    assert views.refresh() == 2 and views.refresh() == 0
+    db.set_search_active(sid, False)
+    assert views.refresh() == 1
+    rows = views.build_all(db.list_searches())
+    assert [s["id"] for s, _ in rows] == [s["id"] for s in db.list_searches()]
+    db.delete_search(other)
+    views.refresh()
+    assert other not in views._built
+
 
 
 def test_fold_rows_and_groups():

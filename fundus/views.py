@@ -260,21 +260,70 @@ def top_keys(offers: list[dict], rest: int = 6) -> list[str]:
            [o["key"] for o in offers if not o["front"] and not o["ko"] and not o.get("bidding")][:rest]
 
 
-BUILD_MAX_AGE = 1800   # Sekunden (30 Min.); db.version() invalidiert bei jeder DB-Änderung sofort
-_built: dict = {}
+BUILD_MAX_AGE = 1800   # Sekunden (30 Min.): Alter, Restlaufzeiten und «vermutlich verkauft» hängen an der Uhrzeit
+WARM_AGE = 1200        # der Hintergrund-Auffrischer rechnet schon vorher neu – die Übersicht findet immer fertige Werte
+_built: dict = {}      # search_id → (Datenstand, Zeit, Auswertung)
+_locks: dict = {}      # search_id → Sperre: dieselbe Suche wird nie doppelt gleichzeitig gerechnet
+_locks_guard = __import__("threading").Lock()
+_warm: dict = {"event": None}
 
 
-def build(search_id: int) -> dict:
-    """Auswertung einer Suche – zwischengespeichert, solange sich an den Daten nichts geändert hat (db.version).
-    Die Übersicht braucht alle Suchen auf einmal; ohne das dauert jeder Wechsel auf die Übersicht Sekunden."""
+def _stamp(search_id: int, stamps: dict | None = None) -> tuple:
+    """Datenstand, für den eine Auswertung gilt: gemeinsamer Stand (Datei, Orte, Einstellungen) + Zähler der Suche."""
+    n = stamps.get(search_id, 0) if stamps is not None else db.build_stamp(search_id)
+    return db.version(), n
+
+
+def _fresh(hit: tuple | None, stamp: tuple, max_age: float = BUILD_MAX_AGE) -> bool:
     import time
-    stamp = db.version()
+    return bool(hit and hit[0] == stamp and time.monotonic() - hit[1] < max_age)
+
+
+def build(search_id: int, stamps: dict | None = None, max_age: float = BUILD_MAX_AGE) -> dict:
+    """Auswertung einer Suche – zwischengespeichert, solange sich an IHREN Daten nichts geändert hat (db.build_stamp).
+    Die Übersicht braucht alle Suchen auf einmal; ohne das dauert jeder Wechsel auf die Übersicht Sekunden.
+    stamps: db.build_stamps(), wenn viele Suchen nacheinander gebraucht werden (spart je Suche eine Abfrage)."""
+    import time
     hit = _built.get(search_id)
-    if hit and hit[0] == stamp and time.monotonic() - hit[1] < BUILD_MAX_AGE:
+    if _fresh(hit, _stamp(search_id, stamps), max_age):
         return hit[2]
-    result = _build(search_id)
-    _built[search_id] = (db.version(), time.monotonic(), result)
-    return result
+    with _locks_guard:
+        lock = _locks.setdefault(search_id, __import__("threading").Lock())
+    with lock:   # rechnet der Auffrischer gerade dieselbe Suche, auf sein Ergebnis warten statt doppelt zu rechnen
+        stamp = _stamp(search_id)
+        hit = _built.get(search_id)
+        if _fresh(hit, stamp, max_age):
+            return hit[2]
+        result = _build(search_id)
+        _built[search_id] = (stamp, time.monotonic(), result)   # Stand VOR dem Rechnen: spätere Änderung → neu
+        return result
+
+
+def build_all(searches: list[dict]) -> list[tuple[dict, dict]]:
+    """[(Suche, Auswertung)] für die Übersicht – die Zählerstände aller Suchen mit einer einzigen Abfrage."""
+    stamps = db.build_stamps()
+    return [(s, build(s["id"], stamps)) for s in searches]
+
+
+def refresh() -> int:
+    """Alles neu rechnen, was veraltet ist oder es bald wird; liefert die Anzahl neu gerechneter Suchen."""
+    stamps = db.build_stamps()
+    ids = [s["id"] for s in db.list_searches()]
+    for gone in set(_built) - set(ids):   # gelöschte Suchen
+        _built.pop(gone, None)
+        _locks.pop(gone, None)
+    done = 0
+    for sid in ids:
+        if not _fresh(_built.get(sid), _stamp(sid, stamps), WARM_AGE):
+            build(sid, max_age=WARM_AGE)   # auch «bald zu alt» schon neu rechnen
+            done += 1
+    return done
+
+
+def refresh_async() -> None:
+    """Den Hintergrund-Auffrischer anstossen (nach Änderungen) – ohne Wirkung, solange er nicht läuft (Tests, CLI)."""
+    if _warm["event"] is not None:
+        _warm["event"].set()
 
 
 def slim_for_search(v: dict) -> dict:
@@ -322,16 +371,30 @@ def discover_offers(v: dict, limit: int = 80) -> list[dict]:
     return pool[:limit]
 
 
+WARM_EVERY = 45   # Sekunden: so oft schaut der Auffrischer von sich aus nach (Scans, Verfügbarkeits-Checks, Gebote)
+
+
 def warm_cache_async() -> None:
-    """Wärmt den Auswertungs-Cache beim Serverstart im Hintergrund vor."""
+    """Hält die Auswertungen im Hintergrund warm: beim Serverstart, nach Änderungen (refresh_async) und laufend alle
+    WARM_EVERY Sekunden. So rechnet beim Öffnen der App höchstens noch die eine Suche, die sich eben geändert hat."""
+    import logging
     import threading
+    import time
+    if _warm["event"] is not None:
+        return
+    event = _warm["event"] = threading.Event()
+
     def _work():
-        for s in db.list_searches():
+        while True:
             try:
-                build(s["id"])
-            except Exception:
-                pass
-    threading.Thread(target=_work, daemon=True).start()
+                refresh()
+            except Exception:   # z.B. Datenbank kurz gesperrt: beim nächsten Durchgang wieder
+                logging.getLogger(__name__).exception("Auffrischen der Auswertungen fehlgeschlagen")
+            event.wait(WARM_EVERY)
+            if event.is_set():
+                time.sleep(0.3)   # kurz sammeln: auf eine Änderung folgen oft gleich weitere
+                event.clear()
+    threading.Thread(target=_work, daemon=True, name="fund-warm").start()
 
 
 def _build(search_id: int) -> dict:

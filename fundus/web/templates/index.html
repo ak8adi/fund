@@ -164,8 +164,8 @@
       </summary>
       <div class="small ai-req-body">
         <div class="muted" style="margin-bottom:4px">Danach filtert &amp; bewertet die KI alle Angebote in dieser Gruppe:</div>
-        {{ b.requirements }}
-      </div>
+    <div class="ai-req-text">{{ b.requirements }}</div>
+  </div>
     </details>
     {% endif %}
     {% set advisor_scope = b.advisor_scope %}
@@ -253,7 +253,7 @@
 {% endif %}
 </div>
 
-<script src="/static/reorder.js?v=8"></script>
+<script src="{{ static_url('reorder.js') }}"></script>
 <script>
 (() => {
   const pills = [...document.querySelectorAll('.icon-rail .icon-pill')];

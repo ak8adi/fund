@@ -993,8 +993,11 @@ html[data-theme="dark"] .ai-badge { color: #c4b5fd; background: rgba(167, 139, 2
 }
 .ai-strip-group {
   display: grid;
+  /* minmax(0, …): sonst dehnt die einzeilige Vorschau die Spalte weit über die Karte hinaus */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0 0 8px;
+  min-width: 0;
 }
 .ai-strip-group .ai-req-details { margin: 0; }
 .ai-req-details {
@@ -1004,6 +1007,7 @@ html[data-theme="dark"] .ai-badge { color: #c4b5fd; background: rgba(167, 139, 2
   background: color-mix(in srgb, #7c5cff 6%, var(--surface));
   border: 1px solid color-mix(in srgb, #7c5cff 20%, var(--line));
   max-width: 100%;
+  min-width: 0;
 }
 .ai-req-summary {
   display: flex;
@@ -1037,9 +1041,10 @@ html[data-theme="dark"] .ai-badge { color: #c4b5fd; background: rgba(167, 139, 2
   padding-top: 6px;
   border-top: 1px solid var(--line);
   line-height: 1.45;
-  white-space: pre-wrap;
   color: var(--ink);
 }
+/* Zeilenumbrüche nur im eigentlichen Text erhalten, nicht in der Einrückung der Vorlage */
+.ai-req-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Suchformular: Wo darf das Angebot sein? (Städte-Chips + automatische Route) */
 .where { border: 1px solid var(--line); border-radius: 16px; padding: 11px 13px 8px; margin: 0 0 12px; display: grid; gap: 6px; min-width: 0; background: var(--bg); }
@@ -1301,7 +1306,7 @@ details.ai-advisor-details > .advisor-body {
 }
 .advisor-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .advisor-head-actions { display: flex; gap: 6px; align-items: center; }
-.advisor-body { display: grid; gap: 10px; }
+.advisor-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .advisor-msgs {
   display: grid;
   gap: 8px;
@@ -1322,7 +1327,7 @@ details.ai-advisor-details > .advisor-body {
   border: 1px solid var(--line);
   color: var(--ink);
 }
-.advisor-msg-text { white-space: pre-wrap; }
+.advisor-msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .advisor-msg-meta { display: flex; justify-content: flex-end; margin-top: 6px; }
 .advisor-model-pill {
   display: inline-flex;

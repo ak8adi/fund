@@ -63,6 +63,7 @@ def fallback_icon(label: str, queries: list[str] | None = None) -> str:
     return _wrap_svg(_DEFAULT_INNER)
 
 
+@__import__("functools").lru_cache(maxsize=256)   # dieselben ~15 Icons bei jedem Seitenaufruf
 def sanitize_svg(raw: str | None) -> str | None:
     """Prüft ein SVG strikt auf erlaubte Geometrie-Tags und erzwingt Monochrom-Styling (24x24)."""
     if not raw or "<svg" not in raw.lower():
@@ -110,22 +111,33 @@ def sanitize_svg(raw: str | None) -> str | None:
     return ET.tostring(cleaned, encoding="unicode")
 
 
-def _load_cache() -> dict[str, str]:
+_mem: dict = {"key": None, "at": 0.0, "icons": {}}   # Icons im Speicher: die Übersicht fragt pro Aufruf ~15-mal
+MEM_MAX_AGE = 30   # Sekunden – danach wieder aus der Datenbank (z.B. von einem anderen Prozess geändert)
+
+
+def _load_cache(fresh: bool = False) -> dict[str, str]:
+    import time
+    key = str(db.db_path())
+    if not fresh and _mem["key"] == key and time.monotonic() - _mem["at"] < MEM_MAX_AGE:
+        return _mem["icons"]
     raw = db.kv_get("icons")
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    data: dict = {}
+    if raw:
+        try:
+            loaded = json.loads(raw)
+            data = loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            data = {}
+    _mem.update(key=key, at=time.monotonic(), icons=data)
+    return data
 
 
 def _save_icon(key: str, svg: str) -> None:
     with _lock:
-        cache = _load_cache()
+        cache = dict(_load_cache(fresh=True))
         cache[key] = svg
         db.kv_set("icons", json.dumps(cache, ensure_ascii=False))
+        _mem.update(key=str(db.db_path()), at=__import__("time").monotonic(), icons=cache)
 
 
 def generate_icon_ai(label: str, queries: list[str] | None = None) -> str | None:
