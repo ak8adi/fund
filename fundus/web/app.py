@@ -124,6 +124,14 @@ async def fresh_pages(request: Request, call_next):
         # mit Inhaltskennung (static_url): für immer gültig; ohne: bei jedem Aufruf kurz nachfragen statt raten
         versioned = "v" in request.query_params
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "no-cache"
+    loc = resp.headers.get("location", "")
+    if 300 <= resp.status_code < 400 and loc.startswith(("http://", "https://")):
+        # Hinter dem https-Vorschalter sieht der Server nur http. Eigene Weiterleitungen (z.B. /settings/ → /settings)
+        # deshalb ohne Schema und Host schicken, sonst verlässt die App https und öffnet den Browser.
+        from urllib.parse import urlsplit, urlunsplit
+        u = urlsplit(loc)
+        if u.netloc.lower() == request.headers.get("host", "").lower():
+            resp.headers["location"] = urlunsplit(("", "", u.path or "/", u.query, u.fragment))
     if request.method == "POST":   # nach Änderungen die Auswertungen im Hintergrund auffrischen (views.py)
         from .. import views
         views.refresh_async()

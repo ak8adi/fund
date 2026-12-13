@@ -73,3 +73,14 @@ def test_settings_and_overview_pot_ui():
         assert f"v{APP_VERSION_NAME}" in setup.text
         assert "/settings/notify" in setup.text
         assert "/settings/schedule" in setup.text
+
+
+def test_eigene_weiterleitung_ohne_schema_und_host():
+    """/settings/ → /settings darf nicht auf http://… zeigen (die App verliesse https), unbekannte Seiten zeigen HTML."""
+    with TestClient(webapp.app) as client:
+        r = client.get("/settings/", follow_redirects=False)
+        assert r.status_code in (301, 307, 308)
+        assert r.headers["location"] == "/settings"
+        r = client.get("/gibt-es-nicht", headers={"accept": "text/html"})
+        assert r.status_code == 404 and "Zur Übersicht" in r.text
+        assert client.get("/api/gibt-es-nicht").headers["content-type"].startswith("application/json")
