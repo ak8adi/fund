@@ -96,15 +96,17 @@
       <div class="ov-grp-head">
         <button type="button" class="g-name" data-jump="{{ b.key }}" title="{{ b.name }} öffnen">
           <span class="g-ico-mini">{{ b.icon_svg | safe }}</span>
-          <span>{{ b.name }}</span>
-          <span class="muted small tnum">({{ b.rows | length }})</span>
+          <span class="g-t">{{ b.name }}</span>
+          <span class="g-n muted small tnum">({{ b.rows | length }})</span>
         </button>
         {% if b.unseen %}
         <button type="button" class="pill new mark-seen-pill grp-seen-pill" data-seen-ids="{{ b.ids | join(',') }}" data-seen-label="{{ b.name }}" title="Gruppe als gesehen markieren">
           <span class="seen-txt">{{ b.unseen }} neu</span><span class="seen-ic" aria-hidden="true">✓</span>
         </button>
         {% endif %}
-        <button type="button" class="g-edit" data-group="{{ b.name }}">Bearbeiten</button>
+        <button type="button" class="g-edit" data-group="{{ b.name }}" title="Bearbeiten" aria-label="Gruppe {{ b.name }} bearbeiten">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        </button>
         <span class="handle" aria-label="Gruppe verschieben">≡</span>
         <button type="button" class="g-copy" title="Gruppe für Gemini kopieren" aria-label="Gruppe für Gemini kopieren" onclick="fundusCopy(this, '{{ b.ids | join(',') }}')">⧉</button>
       </div>
@@ -205,7 +207,7 @@
             · {{ v.counts.open }} offen
           </div>
         </div>
-        <span class="btn small outlined">Öffnen ›</span>
+        <span class="btn small outlined focus-open"><span class="open-t">Öffnen </span>›</span>
       </a>
       <a class="btn small ghost" href="/search/{{ s.id }}#bearbeiten" title="Suche bearbeiten" aria-label="{{ s.query }} bearbeiten">⚙︎</a>
       {% if s.unseen %}

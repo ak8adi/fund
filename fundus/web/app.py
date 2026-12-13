@@ -16,6 +16,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import APP_RELEASE_NOTES, APP_VERSION_CODE, APP_VERSION_NAME, advisor, ai, area, db, icons, newprice, runner, scoring
 from ..adapters import all_adapters, adapter_for_source
@@ -254,6 +257,30 @@ def _ctx(request: Request, **kw) -> dict:
     }
 
 
+# ---------- Fehlerseiten ----------
+
+def _wants_page(request: Request) -> bool:
+    p = request.url.path
+    return "text/html" in request.headers.get("accept", "") and not p.startswith(("/api/", "/static/"))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if exc.status_code in (404, 405) and _wants_page(request):
+        return templates.TemplateResponse(request, "fehler.html", _ctx(
+            request, msg="Diese Seite gibt es nicht."), status_code=exc.status_code)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    # Nur Seitenaufrufe (z.B. /search/abc); abgeschickte Formulare behalten die 422-Antwort.
+    if request.method == "GET" and _wants_page(request):
+        return templates.TemplateResponse(request, "fehler.html", _ctx(
+            request, msg="Diese Seite gibt es nicht."), status_code=404)
+    return await request_validation_exception_handler(request, exc)
+
+
 # ---------- Seiten ----------
 
 @app.post("/api/listing/{key}/edit_description")
@@ -284,6 +311,7 @@ def _go_page(listing: dict, status: str) -> HTMLResponse:
             "reserved": "ist laut Plattform reserviert."}[status]
     from html import escape
     return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<script>try{{var t=localStorage.getItem('fundus-theme');if(t)document.documentElement.dataset.theme=t}}catch(e){{}}</script>
 <link rel="stylesheet" href="{static_url('style.css')}"><title>Fund</title>
 <main class="wrap" style="max-width:560px;margin:12vh auto;padding:0 16px">
 <div class="card"><h2 style="margin-top:0">{escape(listing['title'])}</h2>

@@ -743,3 +743,69 @@ body.ordering .icon-rail { opacity: .45; pointer-events: none; }
 }
 html[data-theme="dark"] .auction-tag,
 html[data-theme="dark"] .auction-pill { color: #f6c967; background: rgba(224, 168, 54, .16); }
+
+/* ===== Übersicht: Darstellungskorrekturen (Handy-WebView 360–412 px) ===== */
+/* Schutz gegen Überbreite: nichts im Inhalt darf die Seite breiter als den Bildschirm machen
+   (clip erzeugt keinen Scroll-Container; sticky Kopfzeile und fixe untere Leiste liegen ausserhalb von main). */
+html { max-width: 100%; overflow-x: clip; }
+body { max-width: 100%; }
+main { overflow-x: clip; min-width: 0; }
+.vw, .focus-panel, .ov, .ov-group-card, .ov-group-rows, .ov-compact-item, .focus-search-card, .focus-head-card { min-width: 0; max-width: 100%; }
+
+/* Zeilen der Suchen */
+.ov-compact-item .ov-info-link { gap: 10px; padding: 9px 8px 9px 16px; min-height: 56px; }
+.ov-compact-item .name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; line-height: 1.2; overflow: hidden; overflow-wrap: anywhere;
+}
+.ov-row-left { gap: 3px; }
+.ov-row-left .meta-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ov-row-right { gap: 2px; }
+.ov-row-right .pr { display: block; min-width: 4.6em; text-align: right; white-space: nowrap; }
+.ov-row-right .chev { width: 16px; text-align: center; }
+.ov-compact-item .ov-info > .row-seen-pill { align-self: center; margin: 0 12px 0 0; min-height: 34px !important; padding: 2px 11px; }
+
+/* Gruppenkopf */
+.ov-group-card .ov-grp-head { gap: 4px; padding: 8px 8px 8px 14px; min-height: 52px; }
+.ov-grp-head .g-name { flex: 1 1 auto; min-width: 0; min-height: 40px !important; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; white-space: normal; }
+.ov-grp-head .g-name .g-t {
+  min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; text-overflow: ellipsis; white-space: normal; overflow-wrap: anywhere; line-height: 1.2;
+}
+.ov-grp-head .g-name .g-n { flex: none; overflow: visible; white-space: nowrap; }
+.ov-grp-head .g-name .g-ico-mini { flex: none; }
+.ov-grp-head .grp-seen-pill { flex: none; margin: 0 2px; min-height: 34px !important; }
+.ov-grp-head .g-edit, .ov-grp-head .g-copy {
+  flex: none; display: grid; place-items: center; width: 38px; height: 38px; min-height: 38px !important; padding: 0; margin: 0;
+  border: 0; border-radius: 50%; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.ov-grp-head .g-copy { border: 1px solid var(--line); background: var(--surface); width: 34px; height: 34px; min-height: 34px !important; margin-left: 2px; font-size: 14px; }
+.ov-grp-head .g-edit svg { display: block; }
+body.ordering .ov-group-card .ov-grp-head { padding-right: 52px; }
+body.ordering .ov-grp-head .g-edit { display: none; }
+
+/* Kopf der Fokus-Suchkarten: Name max. 2 Zeilen, Aktionen daneben bzw. darunter */
+.focus-search-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.25; }
+.focus-search-name .pill { margin-left: 6px; vertical-align: 1px; }
+.focus-search-link > div { min-width: 0; }
+@media (max-width: 600px) {
+  .focus-search-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; }
+  .focus-search-link { grid-column: 1; grid-row: 1; gap: 8px; }
+  .focus-search-head > a.btn { grid-column: 2; grid-row: 1; }
+  .focus-search-head > .mark-seen-pill { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 34px !important; }
+  .focus-search-link .focus-open { flex: none; padding: 0; width: 36px; justify-content: center; }
+  .focus-search-link .focus-open .open-t { display: none; }
+  .focus-head-top { gap: 10px; }
+  .focus-title { overflow-wrap: anywhere; line-height: 1.2; }
+  .focus-actions { width: 100%; }
+}
+
+/* Zeilen: Raster, damit die Preis-Spalte in allen Zeilen in einer Flucht rechts steht und die Pille vertikal mittig sitzt.
+   Der Link bleibt ein Link (display: contents), die Pille ein eigener Button daneben. */
+body:not(.ordering) .ov-compact-item > .ov-info { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: stretch; column-gap: 0; min-height: 56px; }
+body:not(.ordering) .ov-compact-item .ov-info-link { display: contents; }
+body:not(.ordering) .ov-compact-item .ov-row-left { grid-column: 1; grid-row: 1; justify-content: center; padding: 9px 10px 9px 16px; }
+body:not(.ordering) .ov-compact-item .ov-row-right { grid-column: 3; grid-row: 1; align-self: stretch; padding: 9px 8px 9px 4px; }
+body:not(.ordering) .ov-compact-item .ov-info > .row-seen-pill { grid-column: 2; grid-row: 1; align-self: center; margin: 0 4px 0 0; }
+.ov-grp-head .g-edit svg { width: 18px; height: 18px; }
+.focus-search-card .save, [data-focus-unseen] { white-space: nowrap; }

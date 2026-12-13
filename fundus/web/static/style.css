@@ -408,7 +408,7 @@ details[open].card > summary { margin-bottom: 12px; }
 .searches li.paused { opacity: .5; }
 
 /* Formulare (Pot Input-Look) */
-.search-form .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; border: 0; padding: 0; }
+.search-form .row { min-width: 0; display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; border: 0; padding: 0; }
 .search-form label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; min-width: 110px; flex: 1; }
 .search-form label.grow { flex: 3; }
 .search-form input:not([type=checkbox]),
@@ -1135,7 +1135,7 @@ html[data-theme="dark"] .ai-badge { color: #c4b5fd; background: rgba(167, 139, 2
 }
 
 /* Suchformular: Interaktive Tag-/Chip-Felder (Auch suchen nach & Ausschliessen) */
-.tag-field { display: grid; gap: 7px; margin-bottom: 14px; }
+.tag-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin-bottom: 14px; }
 .tag-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .tag-label { font-size: 12px; color: var(--muted); font-weight: 500; }
 .tag-entry { display: flex; gap: 7px; align-items: center; }
@@ -1428,3 +1428,61 @@ html[data-theme="dark"] .advisor-model-badge.is-pro { color: #d8b4fe; background
 }
 .fav-toggle { text-decoration: none !important; color: var(--muted); font-weight: 600; }
 .fav-toggle.on { color: var(--warn); }
+
+/* Handy: Tippflächen >= 40 px, Eingaben >= 16 px (kein Zoom beim Fokus) */
+.city-chip { min-height: 40px !important; }
+.city-add-btn { min-width: 40px; min-height: 40px !important; }
+.tag-chip .tag-rm { position: relative; }
+.tag-chip .tag-rm::after { content: ""; position: absolute; inset: -10px; }
+@media (max-width: 600px) {
+  .advisor-input, .hit textarea, .hit input:not([type=checkbox]):not([type=radio]) { font-size: 16px; }
+}
+.search-head h2 .back { position: relative; display: inline-block; }
+.search-head h2 .back::after { content: ""; position: absolute; inset: -10px -8px; }
+/* Analytics-Diagramme: auf dem Handy lesbar und seitlich wischbar statt winzig */
+.chart-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 600px) {
+  .vw .chart-scroll svg { min-width: 640px; }
+  .vw .chart-scroll svg text { font-size: 13px; }
+}
+@media (max-width: 600px) { .vw #vw-market text { font-size: 22px; } }
+@media (max-width: 600px) {
+  .vw .chart-scroll svg:has(> text:only-child) { min-width: 0; }
+  .vw .chart-scroll svg > text:only-child { font-size: 24px; }
+}
+.vw form.shop-add { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
+.vw form.shop-add .btn { flex: none; min-height: 40px; }
+@media (max-width: 600px) { .vw form.shop-add input { font-size: 16px; } }
+.vw .buy-more p a { display: inline-block; padding: 12px 0; }
+/* Umschalter: aktiver Reiter sichtbar (Neue Suche nutzt .active), Tippfläche >= 40 px */
+div.view-switch > button { min-height: 40px !important; }
+div.view-switch > button.active { background: var(--surface); color: var(--ink); }
+/* Gemerkt-/Ausblenden-Knöpfe der Trefferkarten: Tippfläche 40 px, Optik unverändert */
+.card2 .fav-btn, .card2 .x { overflow: visible; }
+.card2 .fav-btn { right: 48px; }
+.card2 .fav-btn::after, .card2 .x::after { content: ""; position: absolute; inset: -6px; }
+/* «Details» in Trefferkarten innerhalb .vw: .vw .row (Tabellenzeile) darf die Formulare dort nicht in Spalten zwängen */
+.vw .hit .row { display: flex; flex-wrap: wrap; grid-template-columns: none; gap: 8px; align-items: center; padding: 0; border-radius: 0; font-size: inherit; }
+.vw .hit .row:hover { background: none; }
+.vw .hit .row textarea { flex: 1 1 100%; min-width: 0; width: 100%; box-sizing: border-box; }
+.hit .more-body textarea { width: 100%; box-sizing: border-box; }
+/* Trefferkarte: aufgeklappte «Details» nehmen die ganze Breite, «Merken»/«Ausblenden» rutschen darunter statt aus der Karte */
+.hit-foot { flex-wrap: wrap; }
+.hit-foot details.more { min-width: 0; }
+.hit-foot details.more[open] { flex: 1 1 100%; }
+.hit-foot details.more[open] ~ .link { margin-top: 2px; }
+/* lange Begriffe ohne Leerzeichen sprengen die Chips nicht mehr */
+.tag-chip { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.tag-chip > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.tag-chip .tag-rm { flex: none; }
+/* Auktions-Sortierung und Merken-Herz in Zeilen: Tippfläche 40 px */
+div.auc-sort > button { min-height: 40px !important; }
+.vw .row.auc .row-fav { position: relative; }
+.vw .row.auc .row-fav::after { content: ""; position: absolute; inset: -5px; }
+/* Auktionszeilen auf dem Handy: Titel breit, «lohnt sich bis» und Ende darunter statt in schmalen Spalten */
+@media (max-width: 600px) {
+  .vw .row.auc > a.row-link { grid-template-columns: 44px 64px minmax(0, 1fr); gap: 4px 10px; }
+  .vw .row.auc > a.row-link .c4, .vw .row.auc > a.row-link .c5 { grid-column: 3; text-align: left; font-size: 12px; }
+  .vw .row.auc > a.row-link .c5 br { display: none; }
+  .vw .row.auc > a.row-link .c5 .muted::before { content: " · "; }
+}
