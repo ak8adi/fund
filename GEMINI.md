@@ -1,8 +1,12 @@
-# Git-Arbeitsregel (Fund)
+# Git-Arbeitsregel (gilt für Claude Code UND Antigravity)
 
-- Nach abgeschlossenen Code-Änderungen (sobald Tests und Prüfungen erfolgreich durchgelaufen sind) immer automatisch sinnvoll committen und direkt per `git push` auf GitHub pushen, ohne vorher nachzufragen.
-- Niemals sensible, lokale oder generierte Dateien committen (`config.yaml`, `data/`, Datenbanken, Keystores, `.env`, `Fund.app`, `android/fundus.apk`, `android/fundus.apk.idsig`, Backups).
+- Nach abgeschlossenen Code-Änderungen (sobald Tests und Prüfungen erfolgreich durchgelaufen sind) **immer automatisch** sinnvoll committen und direkt per `git push` auf GitHub pushen, ohne vorher nachzufragen.
+- Niemals sensible, lokale oder generierte Dateien committen (`config.yaml`, `data/`, Datenbanken, Keystores, `.env`, `*.app`, `*.apk`, `*.idsig`, Backups).
 - Für GitHub-Remotes immer SSH (`git@github.com:...`) verwenden.
+
+# Chat-Antwortregel
+
+- Im Chat immer extrem kurz, klar und ohne Gelaber: nur **Gemacht**, **Nicht gemacht / Offen** und **Entscheidung / Empfehlung** (leere Punkte weglassen; ausführlicher nur auf ausdrückliche Nachfrage).
 
 # Protokoll-Regel (gilt für Claude Code UND Antigravity)
 
