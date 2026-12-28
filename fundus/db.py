@@ -128,6 +128,8 @@ _STAMP_LISTING = _STAMP.format(ids="h.search_id", src="FROM hits h WHERE h.listi
 STAMP_SCHEMA = "\n".join(
     ["CREATE TABLE IF NOT EXISTS build_stamp (search_id INTEGER PRIMARY KEY, n INTEGER NOT NULL);",
      "CREATE INDEX IF NOT EXISTS hits_listing ON hits(listing_key);",
+     "CREATE INDEX IF NOT EXISTS hits_search_rel ON hits(search_id) WHERE hidden = 0 AND ai_relevant = 1;",
+     "CREATE INDEX IF NOT EXISTS hits_search_open ON hits(search_id) WHERE hidden = 0 AND ai_relevant IS NULL;",
      # expire_ended_listings() läuft bei jedem Seitenaufruf: ohne Index las es jedes Mal alle Inserate
      "CREATE INDEX IF NOT EXISTS listings_ends ON listings(ends_at) WHERE gone_at IS NULL AND ends_at IS NOT NULL;"] +
     [f"CREATE TRIGGER IF NOT EXISTS stamp_{table}_{name} {when} ON {table} BEGIN {body.format(row=row)}; END;"
@@ -805,14 +807,26 @@ def set_hit_relevant(search_id: int, key: str, relevant: bool, reason: str) -> N
                   (int(relevant), reason, search_id, key))
 
 
-def set_scores(search_id: int, market_price: float | None, scores: list[tuple]) -> None:
-    """scores: (score, tier, reason, total_chf, delivery, key)."""
+def set_scores(search_id: int, market_price: float | None, scores: list[tuple], clear_non_relevant: bool = False) -> None:
+    """scores: (score, tier, reason, total_chf, delivery, key). Schreibt nur echte Änderungen (schont Trigger & Cache)."""
     with connect() as c:
-        c.execute("UPDATE searches SET market_price = ? WHERE id = ?", (market_price, search_id))
+        c.execute(
+            "UPDATE searches SET market_price = ? WHERE id = ? AND market_price IS NOT ?",
+            (market_price, search_id, market_price),
+        )
+        if clear_non_relevant:
+            c.execute(
+                """UPDATE hits SET ai_score = NULL, ai_tier = NULL, score_reason = NULL, total_chf = NULL, delivery = NULL
+                   WHERE search_id = ? AND hidden = 0 AND COALESCE(ai_relevant, 0) != 1
+                     AND (ai_score IS NOT NULL OR ai_tier IS NOT NULL OR score_reason IS NOT NULL
+                          OR total_chf IS NOT NULL OR delivery IS NOT NULL)""",
+                (search_id,),
+            )
         c.executemany(
             "UPDATE hits SET ai_score = ?, ai_tier = ?, score_reason = ?, total_chf = ?, delivery = ?"
-            " WHERE listing_key = ? AND search_id = ?",
-            [(*row, search_id) for row in scores],
+            " WHERE listing_key = ? AND search_id = ?"
+            "   AND (ai_score IS NOT ? OR ai_tier IS NOT ? OR score_reason IS NOT ? OR total_chf IS NOT ? OR delivery IS NOT ?)",
+            [(sc, tr, rs, tot, dlv, key, search_id, sc, tr, rs, tot, dlv) for sc, tr, rs, tot, dlv, key in scores],
         )
 
 
@@ -1048,6 +1062,37 @@ def hits_for_search(search_id: int, include_hidden: bool = False, limit: int = 1
     sql += " ORDER BY h.first_seen DESC, l.posted_at DESC LIMIT ?"
     with connect() as c:
         return [_listing_row(r) for r in c.execute(sql, (search_id, limit))]
+
+
+_VIEW_LISTING_SELECT = ", ".join(f"l.{col}" for col in (
+    "key", "platform", "external_id", "title", "url", "price", "first_price", "currency",
+    "image", "location", "country", "posted_at", "source", "trust_level",
+    "description_full", "seller_chat", "first_seen", "last_seen", "gone_at", "checked_at",
+    "ship_flag", "platform_condition", "auction", "bids", "bid_price", "ends_at", "reserved",
+))
+
+
+def relevant_hits_for_view(search_id: int, limit: int = 5000) -> list[dict]:
+    """Schneller Pfad für views._build: lädt nur passende, nicht ausgeblendete Treffer ohne JSON-Parsing von seller/trust_reasons."""
+    sql = f"""SELECT {_VIEW_LISTING_SELECT}, h.first_seen AS hit_seen, h.is_new, h.baseline, h.hidden, h.favorite,
+                     h.search_id, {HIT_AI_SELECT}
+              FROM hits h JOIN listings l ON l.key = h.listing_key
+              WHERE h.search_id = ? AND h.hidden = 0 AND h.ai_relevant = 1
+              ORDER BY h.first_seen DESC, l.posted_at DESC LIMIT ?"""
+    with connect() as c:
+        return [dict(r) for r in c.execute(sql, (search_id, limit))]
+
+
+def has_unevaluated_hits(search_id: int) -> bool:
+    """Prüft ohne Voll-Scan, ob für eine Suche noch unbewertete verfügbare Treffer offen sind."""
+    with connect() as c:
+        row = c.execute(
+            """SELECT 1 FROM hits h JOIN listings l ON l.key = h.listing_key
+               WHERE h.search_id = ? AND h.hidden = 0 AND h.ai_relevant IS NULL AND l.gone_at IS NULL
+               LIMIT 1""",
+            (search_id,),
+        ).fetchone()
+        return row is not None
 
 
 def _listing_row(r: sqlite3.Row) -> dict:

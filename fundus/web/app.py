@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     state["scheduler"] = start_scheduler(cfg)
     views.warm_cache_async()
     if cfg.get("ai", {}).get("gemini_api_key"):
-        for sid in db.searches_with_unevaluated_hits():  # z.B. nach abgebrochenem Lauf liegengeblieben
+        for sid in db.searches_with_unevaluated_hits():
             ai.start_background_evaluation(sid)
     yield
     if state["scheduler"]:

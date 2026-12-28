@@ -74,6 +74,7 @@ public class AppUpdateInstallReceiver extends BroadcastReceiver {
                     nm.cancel(AppUpdater.NOTIF_UPDATE_AVAILABLE);
                     nm.cancel(AppUpdater.NOTIF_UPDATE_READY);
                 }
+                Melder.starten(context);
                 break;
             }
             case PackageInstaller.STATUS_FAILURE_ABORTED: {

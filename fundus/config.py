@@ -107,7 +107,16 @@ def _load_config(env_key: tuple[tuple[str, str], ...]) -> dict[str, Any]:
 
 
 def get_config() -> dict[str, Any]:
-    env_key = tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("FUNDUS_")))
+    if hasattr(os, "environb"):
+        env_key = tuple(
+            sorted(
+                (k.decode("utf-8", "surrogateescape"), v.decode("utf-8", "surrogateescape"))
+                for k, v in os.environb.items()
+                if k.startswith(b"FUNDUS_")
+            )
+        )
+    else:
+        env_key = tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("FUNDUS_")))
     return _load_config(env_key)
 
 

@@ -40,10 +40,12 @@
                 <data android:scheme="https" android:host="FUNDUS_HOST" FUNDUS_PORT_ATTR />
             </intent-filter>
         </activity>
-        <!-- Meldungen nach jedem Scan: Wecker (eigene Absicht) und nach dem Neustart des Handys neu planen -->
+        <!-- Meldungen nach jedem Scan: Wecker (eigene Absicht), nach Neustart und nach stillem App-Update neu planen -->
         <receiver android:name=".Melder" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
         <!-- Ergebnis der In-App-Update-Installation (PackageInstaller) -->

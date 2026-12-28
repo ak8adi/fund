@@ -400,7 +400,7 @@ def warm_cache_async() -> None:
 def _build(search_id: int) -> dict:
     search = db.get_search(search_id) or {}
     fx = fx_rates.rates(get_config())
-    hits = db.hits_for_search(search_id, limit=5000)
+    hits = db.relevant_hits_for_view(search_id, limit=5000)
     scoring.mark_duplicates(hits)
     market = search.get("market_price")
     new_price = search.get("new_price")

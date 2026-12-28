@@ -27,7 +27,29 @@ MODELS_PRO = ("gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3-flash-prev
 
 MODEL_COOLDOWN_SEC = 300.0
 _model_cooldown: dict[str, float] = {}
+_cooldown_lock = threading.Lock()
 _last_model_tls = threading.local()
+
+
+def _cooldown_for_429(resp: httpx.Response | None) -> float:
+    retry_after = 0.0
+    if resp is not None:
+        raw = resp.headers.get("Retry-After") or ""
+        try:
+            retry_after = float(raw)
+        except ValueError:
+            retry_after = 0.0
+    return max(MODEL_COOLDOWN_SEC, min(retry_after, 1800.0))
+
+
+def _select_active_models(models: tuple[str, ...]) -> list[str]:
+    now_m = time.monotonic()
+    with _cooldown_lock:
+        active = [m for m in models if _model_cooldown.get(m, 0.0) <= now_m]
+        if active:
+            return active
+        # Alle Modelle im Cooldown: nur das am frühesten frei werdende Modell testen statt alle 3–5 zu fluten
+        return [min(models, key=lambda m: _model_cooldown.get(m, 0.0))] if models else []
 
 
 def clear_last_model() -> None:
@@ -184,8 +206,7 @@ def _gemini_json(prompt: str, system_instruction: str, api_key: str,
         "contents": [{"parts": parts}],
         "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
     }
-    now_m = time.monotonic()
-    active_models = [m for m in models if _model_cooldown.get(m, 0.0) <= now_m] or list(models)
+    active_models = _select_active_models(models)
     last_exc = None
     for model in active_models:
         for attempt in range(2):  # Zeitüberschreitung oder Überlast (5xx) sind meist nach kurzer Pause weg
@@ -193,7 +214,8 @@ def _gemini_json(prompt: str, system_instruction: str, api_key: str,
                 resp = httpx.post(f"{GEMINI_URL}/{model}:generateContent", json=payload,
                                   headers=_gemini_headers(api_key), timeout=timeout)
                 resp.raise_for_status()
-                _model_cooldown.pop(model, None)
+                with _cooldown_lock:
+                    _model_cooldown.pop(model, None)
                 _last_model_tls.model = model
                 text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 return json.loads(text.removeprefix("```json").removeprefix("```").removesuffix("```").strip())
@@ -201,13 +223,14 @@ def _gemini_json(prompt: str, system_instruction: str, api_key: str,
                 last_exc = exc
                 log.info("Gemini %s fehlgeschlagen: %s", model, exc)
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
-                    _model_cooldown[model] = time.monotonic() + MODEL_COOLDOWN_SEC
+                    with _cooldown_lock:
+                        _model_cooldown[model] = time.monotonic() + _cooldown_for_429(exc.response)
                     break
                 transient = isinstance(exc, httpx.TimeoutException) or (
                     isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500)
                 if not transient:
                     break
-                time.sleep(3)
+                time.sleep(3 + attempt * 3)
     raise RuntimeError(_friendly_gemini_error(last_exc))
 
 
@@ -687,56 +710,93 @@ def analyze_visual_auto(search_id: int, limit: int = 6) -> int:
     return _run_image_batch(search, todo, vkey, api_key, detail=False)
 
 
-import threading
+from collections import deque
+
 AI_RUNNING = False
-_active_evaluations = set()
+_active_evaluations: set[int] = set()
+_eval_queue: deque[int] = deque()
+_eval_worker_alive = False
 _eval_lock = threading.Lock()
+BG_STEP_DELAY_SEC = 4.0
+BG_RETRY_DELAYS_SEC = (20.0, 45.0)
+
+
+def _evaluate_search_pipeline(search_id: int) -> None:
+    """Wertet EINE Suche seriell aus (verhindert 25 parallele Gemini-Threads & 429-Stürme nach Scans/Neustarts)."""
+    retries = 0
+    while True:
+        processed = evaluate_listings(search_id)
+        if processed > 0:
+            retries = 0
+            time.sleep(BG_STEP_DELAY_SEC)
+            continue
+        # processed == 0: Entweder alle offenen Treffer fertig ODER Gemini war kurzzeitig 429/503.
+        if db.has_unevaluated_hits(search_id):
+            if retries < len(BG_RETRY_DELAYS_SEC):
+                wait_s = BG_RETRY_DELAYS_SEC[retries]
+                retries += 1
+                log.info("Suche %s hat noch offene Treffer (Gemini-Limit/Überlast) – Pause %.0fs (%d/%d)",
+                         search_id, wait_s, retries, len(BG_RETRY_DELAYS_SEC))
+                time.sleep(wait_s)
+                continue
+            log.warning("Hintergrund-Auswertung für Suche %s vertagt (Gemini nicht verfügbar)", search_id)
+            return
+
+        for _ in range(15):
+            if not estimate_fair_values(search_id):
+                break
+            time.sleep(BG_STEP_DELAY_SEC)
+        search = db.get_search(search_id) or {}
+        if search.get("image_auto") and search.get("image_prompt"):
+            while analyze_images(search_id):
+                time.sleep(BG_STEP_DELAY_SEC)
+        else:
+            for _ in range(2):
+                if not analyze_visual_auto(search_id, limit=6):
+                    break
+                time.sleep(BG_STEP_DELAY_SEC)
+        log.info("Hintergrund-Auswertung für Suche %s beendet", search_id)
+        notify_top_hits(search_id)
+        from . import advisor, archive
+        archive.snapshot(search_id)  # Langzeit-Archiv: Stand nach fertiger Bewertung
+        if search.get("active", 1) and get_config().get("ai", {}).get("advisor_enabled"):
+            advisor.maybe_run_daily_briefing_async(advisor.scope_key_for_search(search))
+        return
+
 
 def start_background_evaluation(search_id: int):
+    global AI_RUNNING, _eval_worker_alive
     with _eval_lock:
         if search_id in _active_evaluations:
             return
         _active_evaluations.add(search_id)
-
-    def _eval_loop():
-        global AI_RUNNING
+        _eval_queue.append(search_id)
         AI_RUNNING = True
-        log.info("Starte Hintergrund-Auswertung für Suche %s", search_id)
-        try:
-            while True:
-                processed = evaluate_listings(search_id)
-                if processed == 0:
-                    for _ in range(15):
-                        if not estimate_fair_values(search_id):
-                            break
-                        time.sleep(2)
-                    search = db.get_search(search_id) or {}
-                    if search.get("image_auto") and search.get("image_prompt"):
-                        while analyze_images(search_id):
-                            time.sleep(3)
-                    else:
-                        for _ in range(2):
-                            if not analyze_visual_auto(search_id, limit=6):
-                                break
-                            time.sleep(2)
-                    with _eval_lock:
-                        if len(_active_evaluations) <= 1:
-                            AI_RUNNING = False
-                    log.info("Hintergrund-Auswertung für Suche %s beendet", search_id)
-                    notify_top_hits(search_id)
-                    from . import advisor, archive
-                    archive.snapshot(search_id)  # Langzeit-Archiv: Stand nach fertiger Bewertung
-                    if search.get("active", 1) and get_config().get("ai", {}).get("advisor_enabled"):
-                        advisor.maybe_run_daily_briefing_async(advisor.scope_key_for_search(search))
-                    break
-                time.sleep(7) # 5-10 seconds pause
-        finally:
-            with _eval_lock:
-                _active_evaluations.discard(search_id)
-                if not _active_evaluations:
-                    AI_RUNNING = False
+        if _eval_worker_alive:
+            return
+        _eval_worker_alive = True
 
-    threading.Thread(target=_eval_loop, daemon=True).start()
+    def _worker():
+        global AI_RUNNING, _eval_worker_alive
+        while True:
+            with _eval_lock:
+                if not _eval_queue:
+                    _eval_worker_alive = False
+                    AI_RUNNING = False
+                    return
+                sid = _eval_queue.popleft()
+            log.info("Starte Hintergrund-Auswertung für Suche %s", sid)
+            try:
+                _evaluate_search_pipeline(sid)
+            except Exception:
+                log.exception("Hintergrund-Auswertung für Suche %s fehlgeschlagen", sid)
+            finally:
+                with _eval_lock:
+                    _active_evaluations.discard(sid)
+                    if not _eval_queue and not _active_evaluations:
+                        AI_RUNNING = False
+
+    threading.Thread(target=_worker, daemon=True, name="fund-ai-queue").start()
 
 
 def suggest_alternatives(query: str) -> list[str]:
@@ -780,7 +840,7 @@ def _call_gemini_text(prompt: str, system_instruction: str = "") -> str:
     }
     if system_instruction:
         payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-    for model in MODELS_SMART:
+    for model in _select_active_models(MODELS_SMART):
         url = f"{GEMINI_URL}/{model}:generateContent"
         try:
             for _ in range(2):
@@ -789,9 +849,14 @@ def _call_gemini_text(prompt: str, system_instruction: str = "") -> str:
                     break
                 time.sleep(2)
             resp.raise_for_status()
+            with _cooldown_lock:
+                _model_cooldown.pop(model, None)
             data = resp.json()
             return data["candidates"][0]["content"]["parts"][0]["text"].strip()
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                with _cooldown_lock:
+                    _model_cooldown[model] = time.monotonic() + _cooldown_for_429(exc.response)
             log.warning("Gemini Call (%s) fehlgeschlagen: %s", model, exc)
     return ""
 

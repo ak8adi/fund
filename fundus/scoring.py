@@ -240,7 +240,7 @@ def mark_duplicates(hits: list[dict]) -> None:
 def rescore_search(search_id: int) -> float | None:
     cfg = get_config()
     fx = fx_rates.rates(cfg)
-    hits = db.hits_for_search(search_id, limit=5000)
+    hits = db.relevant_hits_for_view(search_id, limit=5000)
     search = db.get_search(search_id) or {}
     for h in hits:  # Vorfilter gilt auch für Bestand: nach einer Regeländerung stünde sonst Altes weiter als passend da
         if h.get("ai_relevant") == 1 and h.get("ai_reason") != "Manuell eingeblendet":
@@ -284,7 +284,7 @@ def rescore_search(search_id: int) -> float | None:
         else:
             score, reason, total = score_hit(h, reference or float(h["ai_fair_chf"]), fx, year, dcfg, new_price, p, market is None, search=search)
             rows.append((score, tier_for(score), reason, total, label, h["key"]))
-    db.set_scores(search_id, market, rows)
+    db.set_scores(search_id, market, rows, clear_non_relevant=True)
     if deliv.pending():  # neue Abholorte: Fahrzeiten nachschlagen, danach neu rechnen
         deliv.resolve_pending(dcfg, rescore_all)
     return market
