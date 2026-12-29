@@ -134,3 +134,57 @@ def clean_alts(query: str, alts) -> list[str]:
         if w and not w <= have and not tokens(a) >= base and all(set(words(o)) != w for o in out):
             out.append(a)
     return out[:MAX_ALTS]
+
+
+# ---------- Deterministischer Negativ-Vorfilter aus manuellem Feedback ----------
+
+_FEEDBACK_STOPWORDS = frozenset({
+    "und", "mit", "fur", "fuer", "von", "aus", "der", "die", "das", "ein", "eine", "einen", "einem",
+    "neu", "sehr", "gut", "top", "inkl", "inklusive", "set", "pro", "chf", "eur", "usd",
+    "verkaufe", "biete", "suche", "original", "zustand", "gebraucht", "neuwertig", "ovp",
+    "wie", "oder", "bei", "zum", "zur", "als", "nur", "noch", "ohne", "alles", "zoll", "inch",
+    "for", "with", "and", "the", "new", "used", "good", "mint", "incl", "only", "plus",
+})
+
+
+def feedback_negative_tokens(search: dict, feedback: list[dict], favorites: list[dict] | None = None,
+                             min_hits: int = 2) -> list[str]:
+    """Tokens, die in mindestens `min_hits` manuell ausgeblendeten Inseraten vorkommen,
+    aber weder in den Suchbegriffen noch in Favoriten-Titeln noch in Stoppwörtern stehen."""
+    if not feedback or min_hits <= 0:
+        return []
+    protected: set[str] = set()
+    for term in search_terms(search):
+        protected.update(words(term))
+        protected.update(tokens(term))
+    for fav in favorites or []:
+        protected.update(words(fav.get("title")))
+    counts: dict[str, int] = {}
+    for fb in feedback:
+        seen = {
+            w for w in words(fb.get("title"))
+            if len(w) >= 3 and not w.isdigit() and w not in _FEEDBACK_STOPWORDS and w not in protected
+        }
+        for w in seen:
+            counts[w] = counts.get(w, 0) + 1
+    return sorted(tok for tok, cnt in counts.items() if cnt >= min_hits)
+
+
+def matches_negative_feedback(search: dict, title: str | None, feedback: list[dict],
+                              favorites: list[dict] | None = None, min_hits: int = 2) -> str | None:
+    """Prüft vor einem Gemini-Aufruf, ob ein Titel exakt einem ausgeblendeten Inserat entspricht
+    oder ein wiederholt ausgeblendetes Muster-Token trägt."""
+    if not feedback or not title:
+        return None
+    norm = words(title)
+    if not norm:
+        return None
+    for fb in feedback:
+        fb_norm = words(fb.get("title"))
+        if fb_norm and fb_norm == norm:
+            return "Ähnlich zu ausgeblendetem Inserat"
+    folded_title = fold(title)
+    for tok in feedback_negative_tokens(search, feedback, favorites, min_hits=min_hits):
+        if excluded([tok], folded_title):
+            return f"Ausgeblendetes Muster ({tok})"
+    return None

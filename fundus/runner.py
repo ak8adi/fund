@@ -411,12 +411,16 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
 
     _progress.clear()
     _progress.update(total=len(searches), index=0)
+    bypass_throttle = trigger == "manuell" and search_ids is not None
+    run_now = datetime.now(timezone.utc)
     for search in searches:
         collected: list[Listing] = []
         complete_sources: set[str] = set()
+        succeeded_sources: set[str] = set()
         returned: set[str] = set()   # alles, was die Plattformen geliefert haben – vor jedem Filter
         scanned_before = db.first_scans(search["id"])
         deep_before = db.deep_scans(search["id"])
+        throttled = {} if bypass_throttle else db.source_throttle_states(search["id"])
         known = db.hit_keys(search["id"])
         stock: set[str] = set()       # Bestand: Treffer aus dem ersten Abruf einer Quelle (zählen nicht als «neu»)
         mine = [s for s in sources if not search["platforms"] or s["adapter"] in search["platforms"]]
@@ -432,6 +436,7 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
             local_returned: set[str] = set()
             deep_done: list[str] = []
             first_done: list[str] = []
+            ok_sources: list[str] = []
             blocked_events: list[tuple[str, int | None]] = []
             complete_adapter: str | None = None
             local_errors = 0
@@ -443,6 +448,17 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                     _progress["platform"] = src["label"]
                     if sname in blocked:
                         continue  # einmal geblockt → in diesem Lauf nicht weiter anklopfen
+                t_state = throttled.get(sname)
+                if t_state and t_state.get("next_scan_after"):
+                    until_dt = datetime.fromisoformat(t_state["next_scan_after"])
+                    if until_dt.tzinfo is None:
+                        until_dt = until_dt.replace(tzinfo=timezone.utc)
+                    if until_dt > run_now:
+                        log.info("%s / %s gedrosselt (ertraglos, Streak %d) bis %s",
+                                 search["query"], sname, t_state["empty_streak"],
+                                 until_dt.isoformat(timespec="minutes"))
+                        continue
+                with state_lock:
                     source_tries[sname] = source_tries.get(sname, 0) + 1
                 adapter = adapter_for_source(adapters, sname)
                 pacer.pause(adapter_name)
@@ -457,6 +473,7 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                         l.source = l.source or sname
                     local_found.extend(found)
                     local_returned.update(l.key for l in found)
+                    ok_sources.append(sname)
                     if sname not in scanned_before:
                         local_stock.update(l.key for l in found)
                         first_done.append(sname)
@@ -490,6 +507,7 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                 "returned": local_returned,
                 "deep_done": deep_done,
                 "first_done": first_done,
+                "ok_sources": ok_sources,
                 "blocked_events": blocked_events,
                 "complete_adapter": complete_adapter,
                 "errors": local_errors,
@@ -509,6 +527,7 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
                 db.record_deep_scan(search["id"], sname)
             for sname in res["first_done"]:
                 db.record_first_scan(search["id"], sname)
+            succeeded_sources.update(res["ok_sources"])
             collected.extend(res["found"])
             stock.update(res["stock"])
             returned.update(res["returned"])
@@ -517,6 +536,9 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
             errors += res["errors"]
 
         collected = _filter(collected, search, fx)
+        for sname in succeeded_sources:
+            yield_cnt = sum(1 for l in collected if (l.source or l.platform) == sname)
+            db.record_source_yield(search["id"], sname, yield_cnt)
         new_hits: list[dict] = []
         for l in collected:
             t = assess(l)
@@ -672,7 +694,7 @@ def _run(trigger: str, search_ids: list[int] | None) -> dict:
         if src["name"] in paused:
             until = paused[src["name"]].astimezone().strftime("%d.%m. %H:%M")
             db.record_platform_result(src["name"], None, f"Pausiert nach Sperre bis {until}")
-        elif any(not s["platforms"] or src["adapter"] in s["platforms"] for s in searches):
+        elif source_tries.get(src["name"], 0) > 0 and any(not s["platforms"] or src["adapter"] in s["platforms"] for s in searches):
             db.record_platform_result(src["name"], source_counts.get(src["name"], 0), source_errors.get(src["name"]),
                                       fails=source_tries.get(src["name"], 0) if src["name"] in blocked   # Sperre: nie «teilweise»
                                       else source_fails.get(src["name"], 0), tries=source_tries.get(src["name"], 0))

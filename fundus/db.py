@@ -317,12 +317,21 @@ def init_db() -> None:
         c.execute("""CREATE TABLE IF NOT EXISTS search_sources (
                          search_id INTEGER NOT NULL, source TEXT NOT NULL, first_scan TEXT NOT NULL,
                          PRIMARY KEY (search_id, source))""")
-        if "deep_scan" not in {r["name"] for r in c.execute("PRAGMA table_info(search_sources)")}:
+        ss_cols = {r["name"] for r in c.execute("PRAGMA table_info(search_sources)")}
+        if "deep_scan" not in ss_cols:
             # Bestand einmal tiefer gelesen (mehrere Seiten)? Sonst kennt fundus nur die neusten ~25 Inserate
             c.execute("ALTER TABLE search_sources ADD COLUMN deep_scan TEXT")
+        if "empty_streak" not in ss_cols:
+            c.execute("ALTER TABLE search_sources ADD COLUMN empty_streak INTEGER NOT NULL DEFAULT 0")
+        if "next_scan_after" not in ss_cols:
+            c.execute("ALTER TABLE search_sources ADD COLUMN next_scan_after TEXT")
+        if "last_yield_at" not in ss_cols:
+            c.execute("ALTER TABLE search_sources ADD COLUMN last_yield_at TEXT")
         h_cols = {r["name"] for r in c.execute("PRAGMA table_info(hits)")}
         if "auction_alert" not in h_cols:  # Auktions-Alarm kurz vor Ablauf: wann geprüft bzw. gemeldet (auctions.py)
             c.execute("ALTER TABLE hits ADD COLUMN auction_alert TEXT")
+        if "notified_price" not in h_cols:
+            c.execute("ALTER TABLE hits ADD COLUMN notified_price REAL")
         n_cols = {r["name"] for r in c.execute("PRAGMA table_info(app_notices)")}
         if "urgent" not in n_cols:  # dringend = eigene, auffällige Meldung (Auktion endet), sofort und einzeln zugestellt
             c.execute("ALTER TABLE app_notices ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0")
@@ -443,9 +452,12 @@ def _search_row(r: sqlite3.Row) -> dict:
 
 def set_alt_queries(search_id: int, alts: list[str]) -> None:
     """Alternativ-Begriffe einer Suche speichern (vom Nutzer bestätigt, siehe Formular «Auch suchen nach»)."""
+    new_json = json.dumps(alts, ensure_ascii=False) if alts else None
     with connect() as c:
-        c.execute("UPDATE searches SET alt_queries = ? WHERE id = ?",
-                  (json.dumps(alts, ensure_ascii=False) if alts else None, search_id))
+        prev = c.execute("SELECT alt_queries FROM searches WHERE id = ?", (search_id,)).fetchone()
+        c.execute("UPDATE searches SET alt_queries = ? WHERE id = ?", (new_json, search_id))
+        if prev and prev["alt_queries"] != new_json:
+            c.execute("UPDATE search_sources SET empty_streak = 0, next_scan_after = NULL WHERE search_id = ?", (search_id,))
 
 
 def save_search(data: dict, search_id: int | None = None) -> int:
@@ -473,11 +485,14 @@ def save_search(data: dict, search_id: int | None = None) -> int:
                 (*values, now()),
             )
             return int(cur.lastrowid)
+        prev = c.execute("SELECT query FROM searches WHERE id = ?", (search_id,)).fetchone()
         c.execute(
             "UPDATE searches SET query=?, exclude=?, min_price=?, max_price=?, platforms=?, allow_sets=?, require_shipping=?,"
             " requirements=?, near_km=?, near_place=?, route_to=?, route_km=?, group_name=? WHERE id=?",
             (*values, search_id),
         )
+        if prev and (prev["query"] or "").strip() != values[0]:
+            c.execute("UPDATE search_sources SET empty_streak = 0, next_scan_after = NULL WHERE search_id = ?", (search_id,))
         return search_id
 
 
@@ -918,6 +933,63 @@ def hit_keys(search_id: int) -> set[str]:
         return {r["listing_key"] for r in c.execute("SELECT listing_key FROM hits WHERE search_id = ?", (search_id,))}
 
 
+SOURCE_EMPTY_THRESHOLD = 5
+
+
+def source_throttle_states(search_id: int) -> dict[str, dict]:
+    """Drosselungszustand je Quelle für eine Suche: {source: {empty_streak, next_scan_after, last_yield_at}}."""
+    with connect() as c:
+        return {
+            r["source"]: {
+                "empty_streak": int(r["empty_streak"] or 0),
+                "next_scan_after": r["next_scan_after"],
+                "last_yield_at": r["last_yield_at"],
+            }
+            for r in c.execute(
+                "SELECT source, empty_streak, next_scan_after, last_yield_at FROM search_sources WHERE search_id = ?",
+                (search_id,),
+            )
+        }
+
+
+def record_source_yield(search_id: int, source: str, hit_count: int) -> None:
+    """Merkt, ob eine Quelle bei einer Suche Treffer liefert, und drosselt dauerhaft ertraglose Quellen schonend."""
+    ts_dt = datetime.now(timezone.utc)
+    ts = ts_dt.isoformat(timespec="seconds")
+    with connect() as c:
+        c.execute("INSERT OR IGNORE INTO search_sources (search_id, source, first_scan) VALUES (?,?,?)",
+                  (search_id, source, ts))
+        if hit_count > 0:
+            c.execute(
+                "UPDATE search_sources SET empty_streak = 0, next_scan_after = NULL, last_yield_at = ? "
+                "WHERE search_id = ? AND source = ?",
+                (ts, search_id, source),
+            )
+            return
+        row = c.execute(
+            "SELECT empty_streak FROM search_sources WHERE search_id = ? AND source = ?",
+            (search_id, source),
+        ).fetchone()
+        streak = int(row["empty_streak"] or 0) + 1 if row else 1
+        if streak < SOURCE_EMPTY_THRESHOLD:
+            nxt = None
+        elif streak <= 7:
+            nxt = (ts_dt + timedelta(hours=24)).isoformat(timespec="seconds")
+        elif streak <= 11:
+            nxt = (ts_dt + timedelta(hours=72)).isoformat(timespec="seconds")
+        else:
+            nxt = (ts_dt + timedelta(hours=168)).isoformat(timespec="seconds")
+        c.execute(
+            "UPDATE search_sources SET empty_streak = ?, next_scan_after = ? WHERE search_id = ? AND source = ?",
+            (streak, nxt, search_id, source),
+        )
+
+
+def reset_source_throttles(search_id: int) -> None:
+    with connect() as c:
+        c.execute("UPDATE search_sources SET empty_streak = 0, next_scan_after = NULL WHERE search_id = ?", (search_id,))
+
+
 def record_first_scan(search_id: int, source: str) -> None:
     with connect() as c:
         c.execute("INSERT OR IGNORE INTO search_sources (search_id, source, first_scan) VALUES (?,?,?)",
@@ -934,6 +1006,23 @@ def pending_top_hits(search_id: int, min_score: int, max_age_days: int = 3) -> l
               ORDER BY h.ai_score DESC"""
     with connect() as c:
         return [_listing_row(r) for r in c.execute(sql, (search_id, min_score, f"-{max_age_days} days"))]
+
+
+def top_hits_for_price_drop(search_id: int, keys: list[str], min_score: int) -> list[dict]:
+    """Bereits gemeldete Top-Angebote mit gespeichertem Meldepreis (zur Prüfung auf spürbaren Preis-Drop)."""
+    if not keys:
+        return []
+    marks = ",".join("?" * len(keys))
+    sql = f"""SELECT l.*, h.first_seen AS hit_seen, h.is_new, h.baseline, h.hidden, h.search_id,
+                     h.notified_price, {HIT_AI_SELECT}
+              FROM hits h JOIN listings l ON l.key = h.listing_key
+              WHERE h.search_id = ? AND h.notified = 1 AND h.notified_price IS NOT NULL
+                AND h.hidden = 0 AND h.ai_relevant = 1 AND h.ai_score >= ?
+                AND l.gone_at IS NULL AND COALESCE(l.reserved, 0) = 0
+                AND h.listing_key IN ({marks})
+              ORDER BY h.ai_score DESC"""
+    with connect() as c:
+        return [_listing_row(r) for r in c.execute(sql, (search_id, min_score, *keys))]
 
 
 def kv_get(key: str) -> str | None:
@@ -1045,12 +1134,19 @@ def last_app_notice_id() -> int:
         return r["m"] or 0
 
 
-def mark_notified(search_id: int, keys: list[str]) -> None:
+def mark_notified(search_id: int, keys: list[str], prices: dict[str, float] | None = None) -> None:
     with connect() as c:
-        c.executemany(
-            "UPDATE hits SET notified = 1 WHERE search_id = ? AND listing_key = ?",
-            [(search_id, k) for k in keys],
-        )
+        if prices:
+            c.executemany(
+                "UPDATE hits SET notified = 1, notified_price = COALESCE(?, notified_price) "
+                "WHERE search_id = ? AND listing_key = ?",
+                [(prices.get(k), search_id, k) for k in keys],
+            )
+        else:
+            c.executemany(
+                "UPDATE hits SET notified = 1 WHERE search_id = ? AND listing_key = ?",
+                [(search_id, k) for k in keys],
+            )
 
 
 def hits_for_search(search_id: int, include_hidden: bool = False, limit: int = 1_000_000) -> list[dict]:

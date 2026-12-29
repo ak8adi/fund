@@ -15,7 +15,7 @@ from .adapters import all_adapters, adapter_for_source
 from .adapters.base import GoneError, fetch_html, proxy
 from .adapters.extract import extract_description_from_page, listing_images, shipping_from_page, status_from_page
 from . import scoring
-from .matching import excluded, matches_search
+from .matching import excluded, matches_negative_feedback, matches_search, words
 from .notify import image_url, notify_top_hits
 
 log = logging.getLogger(__name__)
@@ -164,19 +164,37 @@ Zerlege die Vorgaben gedanklich in einzelne Punkte und prüfe JEDES Inserat einz
 WICHTIG: relevant beurteilt nur, ob es das gesuchte Produkt ist – unabhängig von der KI-Filterung, die wertet das Programm über req selbst aus.
 """
     if search.get("id"):
-        favs = db.favorites_for_search(search["id"], limit=10)
+        seen_fav: set[tuple[str, ...]] = set()
+        favs = []
+        for item in db.favorites_for_search(search["id"], limit=15):
+            sig = tuple(words(item.get("title")))
+            if sig and sig in seen_fav:
+                continue
+            seen_fav.add(sig)
+            favs.append(item)
+            if len(favs) >= 6:
+                break
         if favs:
-            prompt += "\nBeispiele für Inserate, die dem Nutzer besonders gefallen (♥ Favoriten – stilistisch/qualitativ ähnlich Gutes hoch einordnen):\n"
+            prompt += "\nFew-Shot Positivbeispiele (♥ Favoriten → relevant=true, qualitativ ähnlich Gutes hoch einordnen):\n"
             for item in favs:
                 p = f"{item['price']:g} {item.get('currency') or 'CHF'}" if item.get("price") is not None else "Preis offen"
                 extra = f", {item['img_note']}" if item.get("img_note") else ""
-                prompt += f"- {item['title']} ({p}, {item.get('platform') or ''}{extra})\n"
-        fb = db.manual_feedback_for_search(search["id"], limit=15)
+                prompt += f"- [relevant=true] {item['title']} ({p}, {item.get('platform') or ''}{extra})\n"
+        seen_fb: set[tuple[str, ...]] = set()
+        fb = []
+        for item in db.manual_feedback_for_search(search["id"], limit=20):
+            sig = tuple(words(item.get("title")))
+            if sig and sig in seen_fb:
+                continue
+            seen_fb.add(sig)
+            fb.append(item)
+            if len(fb) >= 10:
+                break
         if fb:
-            prompt += "\nBeispiele für Inserate, die der Nutzer bei dieser Suche manuell ausgeblendet hat (ähnliche künftig als relevant = false einstufen):\n"
+            prompt += "\nFew-Shot Negativbeispiele (manuell ausgeblendet → ähnliche künftig relevant=false einstufen):\n"
             for item in fb:
                 p = f"{item['price']:g} {item.get('currency') or 'CHF'}" if item.get("price") is not None else "Preis offen"
-                prompt += f"- {item['title']} ({p}, {item.get('platform') or ''})\n"
+                prompt += f"- [relevant=false] {item['title']} ({p}, {item.get('platform') or ''})\n"
     return prompt + "Inserate:\n" + json.dumps(items, ensure_ascii=False)
 
 
@@ -337,6 +355,8 @@ def evaluate_listings(search_id: int) -> int:
     open_hits = [h for h in hits if h.get("ai_relevant") is None and not h.get("gone_at")]
 
     # Günstige Vorprüfungen ohne Gemini
+    feedback = db.manual_feedback_for_search(search_id, limit=30)
+    favorites = db.favorites_for_search(search_id, limit=15)
     done = 0
     to_evaluate = []
     for h in open_hits:
@@ -347,6 +367,9 @@ def evaluate_listings(search_id: int) -> int:
         elif not matches_search(search, h.get("title", "")):
             # Treffer von vor dem Vorfilter (runner._filter)
             db.update_hit_ai(search_id, h["key"], False, "Suchwörter fehlen im Titel")
+            done += 1
+        elif (fb_reason := matches_negative_feedback(search, h.get("title"), feedback, favorites)):
+            db.update_hit_ai(search_id, h["key"], False, fb_reason)
             done += 1
         elif area.rejects_pickup(search) and (h.get("ship_flag") == "nein" or (
                 h.get("ship_flag") != "ja" and any(t in txt for t in _NO_SHIP))):

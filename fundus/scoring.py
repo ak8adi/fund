@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from datetime import datetime, timezone
 
 import re
 
@@ -30,6 +31,14 @@ TRUST_PENALTY = {"warn": 15, "check": 5}
 YEARLY_LOSS = 0.10    # Wertverlust pro Modelljahr Unterschied zum mittleren Jahrgang
 SLOPE = 40            # Punkte pro Verdoppelung des Preis-Leistungs-Verhältnisses
 USED_SHARE = 0.6     # ohne Vergleichspreise: Marktpreis ≈ 60 % des Neupreises
+AI_FAIR_MAX_MARKET_FACTOR = 1.45          # Standard-Variante: KI-Schätzwert max. 145 % vom Marktpreis
+AI_FAIR_MAX_MARKET_UPGRADE_FACTOR = 2.00  # Upgrade-/Set-Variante: max. 200 % vom Marktpreis
+AI_FAIR_MAX_NEW_UPGRADE_FACTOR = 1.50     # Upgrade-/Set-Variante: max. 150 % vom Basis-Neupreis (× Zustand)
+
+_UPGRADE_VARIANT_RE = re.compile(
+    r"\b(max|ultra|32\s*gb|48\s*gb|64\s*gb|96\s*gb|128\s*gb|1\s*tb|2\s*tb|4\s*tb|8\s*tb|bundle|komplett|set)\b",
+    re.I,
+)
 
 _WANT_DEFECT_RE = re.compile(r"\b(defekt|bastler|ersatzteil|reparatur)", re.I)
 _DEFECT_RE = re.compile(
@@ -109,17 +118,100 @@ def tier_for(score: int) -> str:
     return "S" if score >= 80 else "A" if score >= 65 else "B" if score >= 45 else "C"
 
 
+def _parse_ts(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _is_unsold_expired_auction(h: dict) -> bool:
+    return bool(h.get("ends_at") and h.get("gone_at") and h["gone_at"] == h["ends_at"] and h.get("auction") and not h.get("bids"))
+
+
+def _market_weight(h: dict, now: datetime) -> float:
+    """Gewicht gegen Survivorship-Bias: schnelle Abverkäufe (< 14 Tage) zählen doppelt,
+    lange offene Ladenhüter (> 30 / > 60 Tage) werden im Marktpreis-Median stark abgewertet."""
+    start_dt = _parse_ts(h.get("posted_at") or h.get("hit_seen") or h.get("first_seen"))
+    gone_dt = _parse_ts(h.get("gone_at"))
+    if start_dt is None and gone_dt is None:
+        return 1.0
+    if gone_dt is not None:
+        if _is_unsold_expired_auction(h):
+            return 0.5
+        if start_dt is None:
+            return 1.3
+        duration_days = max(0.0, (gone_dt - start_dt).total_seconds() / 86400.0)
+        if duration_days < 14.0:
+            return 2.0
+        if duration_days <= 30.0:
+            return 1.3
+        return 0.8
+    age_days = max(0.0, (now - start_dt).total_seconds() / 86400.0)
+    if age_days <= 14.0:
+        return 1.0
+    if age_days <= 30.0:
+        return 0.75
+    if age_days <= 60.0:
+        return 0.35
+    return 0.25
+
+
+def _weighted_median(weighted_prices: list[tuple[float, float]]) -> float:
+    ordered = sorted(weighted_prices, key=lambda pair: pair[0])
+    total_w = sum(w for _, w in ordered)
+    half = total_w / 2.0
+    cum = 0.0
+    for idx, (price, weight) in enumerate(ordered):
+        cum += weight
+        if cum > half:
+            return price
+        if abs(cum - half) <= 1e-12:
+            if idx + 1 < len(ordered):
+                return (price + ordered[idx + 1][0]) / 2.0
+            return price
+    return ordered[-1][0]
+
+
+def is_upgrade_variant(h: dict) -> bool:
+    """True bei nachvollziehbar höherwertigen Varianten (z.B. Max/Ultra, viel RAM/SSD, Set/Bundle)."""
+    if h.get("ai_set_items"):
+        return True
+    blob = f"{h.get('ai_spec') or ''} {h.get('title') or ''}"
+    return bool(blob.strip() and _UPGRADE_VARIANT_RE.search(blob))
+
+
+def clamped_ai_fair(h: dict, market: float | None = None, new_price: float | None = None) -> float | None:
+    """KI-Ausstattungswert (ai_fair_chf) mit harten Leitplanken gegen Ausreisser und Aushebeln der Neupreis-Kappung."""
+    raw = h.get("ai_fair_chf")
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if val <= 0:
+        return None
+    upgrade = is_upgrade_variant(h)
+    if market is not None and market > 0:
+        cap_market = float(market) * (AI_FAIR_MAX_MARKET_UPGRADE_FACTOR if upgrade else AI_FAIR_MAX_MARKET_FACTOR)
+        val = min(val, cap_market)
+    if new_price is not None and new_price > 0:
+        cap_new = float(new_price) * (AI_FAIR_MAX_NEW_UPGRADE_FACTOR if upgrade else 1.0) * TYPICAL
+        val = min(val, cap_new)
+    return val
+
+
 def fair_value(h: dict, market: float | None, typical_year: float | None = None, new_price: float | None = None) -> float:
-    """Fairer Preis dieses Angebots in CHF: spezifischer KI-Ausstattungswert (ai_fair_chf) oder Such-Marktpreis,
-    angepasst an Zustand und Modelljahr. Bei höherer Ausstattung als dem Basis-Neupreis nicht am Basis-Neupreis kappen."""
+    """Fairer Preis dieses Angebots in CHF: leitplanken-begrenzter KI-Ausstattungswert (ai_fair_chf) oder Such-Marktpreis,
+    angepasst an Zustand und Modelljahr."""
     cond = h.get("ai_condition") or "unbekannt"
-    ai_fair = h.get("ai_fair_chf")
-    if ai_fair is not None and float(ai_fair) > 0:
-        ai_fair = float(ai_fair)
-        value = ai_fair * CONDITION_VALUE.get(cond, TYPICAL) / TYPICAL
-        if new_price and ai_fair <= new_price * 1.1:
-            value = min(value, new_price * CONDITION_VALUE.get(cond, TYPICAL))
-        return value
+    eff_ai_fair = clamped_ai_fair(h, market, new_price)
+    if eff_ai_fair is not None:
+        return eff_ai_fair * CONDITION_VALUE.get(cond, TYPICAL) / TYPICAL
     value = float(market or 0) * CONDITION_VALUE.get(cond, TYPICAL) / TYPICAL
     year = h.get("ai_year")
     if year and typical_year:
@@ -143,7 +235,8 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
     year = h.get("ai_year")
     value = fair_value(h, market, typical_year, new_price)
     score = 50 + SLOPE * math.log2(value / total) - plan.penalty
-    has_ai_fair = bool(h.get("ai_fair_chf") and float(h["ai_fair_chf"]) > 0)
+    eff_ai_fair = clamped_ai_fair(h, market, new_price)
+    has_ai_fair = eff_ai_fair is not None
     if has_ai_fair:
         diff = (1 - total / value) * 100
         spec = f" · {h['ai_spec']}" if h.get("ai_spec") else ""
@@ -153,12 +246,16 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
         parts = [f"Endpreis {abs(diff):.0f} % {'unter' if diff >= 0 else 'über'} "
                  + (f"geschätztem Marktpreis ({_chf(market)} CHF, 60 % vom Neupreis)" if market_estimated
                     else f"Marktpreis ({_chf(market)} CHF)")]
-    apply_new_cap = new_price and (not has_ai_fair or float(h["ai_fair_chf"]) <= new_price * 1.1)
-    if apply_new_cap:
-        if price > new_price:
+    if new_price:
+        upgrade = has_ai_fair and is_upgrade_variant(h)
+        effective_new_cap = new_price * (AI_FAIR_MAX_NEW_UPGRADE_FACTOR if upgrade else 1.0)
+        if price > effective_new_cap:
             score = min(score, 30)
-            parts.append(f"teurer als neu ({_chf(new_price)} CHF)")
-        else:
+            if upgrade:
+                parts.append(f"über Varianten-Neupreisgrenze ({_chf(effective_new_cap)} CHF)")
+            else:
+                parts.append(f"teurer als neu ({_chf(new_price)} CHF)")
+        elif not upgrade or price <= new_price:
             parts.append(f"{price / new_price * 100:.0f} % vom Neupreis")
     if cond != "unbekannt":
         parts.append(f"Zustand {cond}")
@@ -185,14 +282,22 @@ def score_hit(h: dict, market: float, fx: dict, typical_year: float | None = Non
     return max(0, min(100, round(score))), ", ".join(parts), total
 
 
-def market_price(hits: list[dict], fx: dict) -> float | None:
-    """Median der Angebotspreise relevanter Treffer – auch verkaufter, die zeigen, was der Markt bezahlt.
-    Geschätzte Set-Anteile zählen nicht mit: sie sind selbst vom Markt abgeleitet. Reine Auktionen auch nicht:
-    ihr Gebot ist ein Zwischenstand (meist weit unter dem Endpreis) und zöge den Marktpreis nach unten."""
-    prices = [p for p in (effective_price_chf(h, fx) for h in hits
-                          if h.get("ai_relevant") == 1 and not h.get("_dup") and not h.get("single_estimated")
-                          and not bidding(h) and not is_defective(h)) if p]
-    return statistics.median(prices) if len(prices) >= MIN_PRICES else None
+def market_price(hits: list[dict], fx: dict, now: datetime | None = None) -> float | None:
+    """Standzeit-/Abverkaufs-gewichteter Median der Angebotspreise relevanter Treffer.
+    Schnell verschwundene Angebote (< 14 Tage) werden höher gewichtet, Ladenhüter (> 30 Tage offen) abgewertet.
+    Geschätzte Set-Anteile und reine Auktionen zählen nicht mit."""
+    ref_now = now or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    weighted: list[tuple[float, float]] = []
+    for h in hits:
+        if (h.get("ai_relevant") != 1 or h.get("_dup") or h.get("single_estimated")
+                or bidding(h) or is_defective(h)):
+            continue
+        p = effective_price_chf(h, fx)
+        if p and p > 0:
+            weighted.append((p, _market_weight(h, ref_now)))
+    return _weighted_median(weighted) if len(weighted) >= MIN_PRICES else None
 
 
 def auction_limit(h: dict, plan: deliv.Plan, reference: float, fx: dict, typical_year: float | None = None,

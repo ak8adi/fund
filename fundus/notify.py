@@ -64,6 +64,38 @@ def _amount(price: float | None, currency: str | None) -> str:
 TIER_PRIORITY = {"S": 5, "A": 4, "B": 3}
 TIER_TAG = {"S": "star_struck", "A": "fire", "B": "+1"}
 
+MIN_NEW_ADVANTAGE_PCT = 10.0      # analog zu views.WORTH_TIGHT: mindestens 10 % unter Neupreis
+MIN_NEW_ADVANTAGE_CHF = 5.0
+PRICE_DROP_MIN_PCT = 5.0
+PRICE_DROP_MIN_CHF = 10.0
+SMALL_PRICE_THRESHOLD_CHF = 100.0
+SMALL_PRICE_DROP_MIN_PCT = 10.0
+SMALL_PRICE_DROP_MIN_CHF = 5.0
+
+
+def has_new_price_advantage(pay: float | None, new_total: float | None) -> bool:
+    """True, wenn der Gebraucht-Endpreis mindestens 10 % unter dem verifizierten Neu-Endpreis liegt
+    (oder kein Vergleichs-Neupreis vorhanden ist)."""
+    if new_total is None or new_total <= 0:
+        return True
+    if pay is None or pay <= 0:
+        return False
+    saving = new_total - pay
+    pct = saving / new_total * 100.0
+    min_chf = min(MIN_NEW_ADVANTAGE_CHF, new_total * (MIN_NEW_ADVANTAGE_PCT / 100.0))
+    return pct >= MIN_NEW_ADVANTAGE_PCT and saving >= min_chf
+
+
+def is_significant_price_drop(prev_pay: float | None, cur_pay: float | None) -> bool:
+    """True bei spürbarer Preissenkung gegenüber dem zuletzt gemeldeten Endpreis."""
+    if not prev_pay or not cur_pay or cur_pay >= prev_pay:
+        return False
+    drop_chf = prev_pay - cur_pay
+    drop_pct = drop_chf / prev_pay * 100.0
+    if prev_pay < SMALL_PRICE_THRESHOLD_CHF:
+        return drop_pct >= SMALL_PRICE_DROP_MIN_PCT and drop_chf >= SMALL_PRICE_DROP_MIN_CHF
+    return drop_pct >= PRICE_DROP_MIN_PCT and drop_chf >= PRICE_DROP_MIN_CHF
+
 
 def _hit_message(h: dict, search: dict, platform_labels: dict[str, str]) -> str:
     """Kurze, klare Push-Nachricht: Preis, Lieferung, Fakten der KI, Ort."""
@@ -79,6 +111,8 @@ def _hit_message(h: dict, search: dict, platform_labels: dict[str, str]) -> str:
     if search.get("new_price") and chf:
         price += f" · {chf / search['new_price'] * 100:.0f} % vom Neupreis"
     lines.append(f"💰 {price}")
+    if drop := h.get("_price_drop"):
+        lines.append(f"📉 Preis-Drop {_amount(drop[0], 'CHF')} → {_amount(drop[1], 'CHF')}")
     if h.get("delivery"):
         lines.append(f"📦 {h['delivery']}" + (f" → {_amount(round(h['total_chf']), 'CHF')} bis zu dir" if h.get("total_chf") else ""))
     facts = [x for x in (
@@ -149,7 +183,9 @@ def notify_hits(cfg: dict, search: dict, hits: list[dict], platform_labels: dict
 
 
 def notify_top_hits(search_id: int) -> list[str]:
-    """Nach der KI-Prüfung: neue Angebote ab Score notify_min_score (Standard 65 = A-Angebot) melden."""
+    """Strenge Top-3-Delta-Push-Regel: meldet nur Angebote, die
+    (a) gegenüber dem verifizierten Neupreis einen echten Vorteil (>= 10 %) haben und
+    (b) neu in die Top 3 der Suche aufsteigen oder innerhalb der Top 3 spürbar im Preis sinken."""
     from . import db
     from .adapters import all_adapters
     from .config import get_config
@@ -164,22 +200,54 @@ def notify_top_hits(search_id: int) -> list[str]:
     reference = search.get("market_price") or (search["new_price"] * scoring.USED_SHARE if search.get("new_price") else None)
     region = area.for_search(search)
     has_req = bool(db.effective_requirements(search))
-    raw_hits = db.pending_top_hits(search_id, int(cfg["ntfy"].get("notify_min_score", 65)))
-    hits = []
-    blocked_keys = []
-    for h in raw_hits:
-        blocked = (
+    min_score = int(cfg["ntfy"].get("notify_min_score", 65))
+
+    def _is_blocked(h: dict) -> bool:
+        return bool(
             views.ko_reason(h, scoring.pay_price_chf(h, rates), reference, None, search, region)
             or scoring.is_defective(h, search)
             or scoring.unverified_description(h)
             or (has_req and h.get("ai_req") == "unklar")
         )
-        if blocked:
-            blocked_keys.append(h["key"])
-        else:
-            hits.append(h)
-    if blocked_keys:
-        db.mark_notified(search_id, blocked_keys)
+
+    v = views.build(search_id)
+    new_total = (v["head"]["new"]["total"] if v["head"].get("new") else None) or search.get("new_price")
+    top3 = [o for o in v["offers"] if not o["ko"] and not o.get("bidding") and not o.get("unverified")][:3]
+    top3_keys = {o["key"] for o in top3}
+    top3_pay = {o["key"]: float(o["pay"]) for o in top3}
+
+    raw_hits = db.pending_top_hits(search_id, min_score)
+    hits: list[dict] = []
+    skipped_keys: list[str] = []
+    pay_by_key: dict[str, float] = {}
+
+    for h in raw_hits:
+        pay = top3_pay.get(h["key"])
+        if pay is None:
+            pay = scoring.pay_price_chf(h, rates)
+        if _is_blocked(h) or (top3_keys and h["key"] not in top3_keys) or not has_new_price_advantage(pay, new_total):
+            skipped_keys.append(h["key"])
+            continue
+        if pay is not None:
+            pay_by_key[h["key"]] = float(pay)
+        hits.append(h)
+
+    if skipped_keys:
+        db.mark_notified(search_id, skipped_keys)
+
+    # Preis-Drops innerhalb der aktuellen Top 3 für bereits früher gemeldete Inserate
+    drop_candidates = sorted(top3_keys - {h["key"] for h in hits})
+    if drop_candidates:
+        for h in db.top_hits_for_price_drop(search_id, drop_candidates, min_score):
+            cur_pay = top3_pay.get(h["key"]) or scoring.pay_price_chf(h, rates)
+            if _is_blocked(h) or not has_new_price_advantage(cur_pay, new_total):
+                continue
+            prev_pay = float(h["notified_price"])
+            if cur_pay is not None and is_significant_price_drop(prev_pay, float(cur_pay)):
+                h["_price_drop"] = (round(prev_pay), round(float(cur_pay)))
+                pay_by_key[h["key"]] = float(cur_pay)
+                hits.append(h)
+
     for h in hits:
         h["trust_label"] = LEVELS.get(h.get("trust_level"), "")
     if not hits:
@@ -187,23 +255,12 @@ def notify_top_hits(search_id: int) -> list[str]:
     if not cfg["ntfy"].get("on_new", True) or not search.get("notify_new", 1):
         db.mark_notified(search_id, [h["key"] for h in hits])  # Meldungen für neue Angebote ausgeschaltet
         return []
-    # Nur echte Top-3 / Pareto-Front melden (keine mittelmässige Flut mehr)
-    v = views.build(search_id)
-    non_ko = [o for o in v["offers"] if not o["ko"] and not o.get("bidding")]
-    if non_ko:
-        top_keys = {o["key"] for o in v["offers"] if o["front"]} | {o["key"] for o in non_ko[:3]}
-        skipped = [h["key"] for h in hits if h["key"] not in top_keys]
-        if skipped:
-            db.mark_notified(search_id, skipped)
-        hits = [h for h in hits if h["key"] in top_keys]
-        if not hits:
-            return []
     add_app_notice(cfg, search, hits)  # die App holt ihre Meldungen selbst ab (/api/app/notices)
     if app_active() or not cfg["ntfy"].get("enabled", True) or not cfg["ntfy"].get("topic"):
         sent = [h["key"] for h in hits]  # ntfy wäre doppelt bzw. ist stillgelegt – die Meldung liegt für die App bereit
     else:
         sent = notify_hits(cfg, search, hits, {a.name: a.label for a in all_adapters(cfg)})
-    db.mark_notified(search_id, sent)
+    db.mark_notified(search_id, sent, prices={k: pay_by_key[k] for k in sent if k in pay_by_key})
     return sent
 
 
@@ -235,7 +292,8 @@ def add_app_notice(cfg: dict, search: dict, hits: list[dict]) -> None:
         total = _amount(round(h["total_chf"]), "CHF") if h.get("total_chf") else _amount(h.get("price"), h.get("currency"))
         facts = " · ".join(x for x in ((h.get("ai_condition") or "") if h.get("ai_condition") != "unbekannt" else "",
                                         h.get("location") or "") if x)
-        lines.append(f"{total} – {h['title'][:60]}" + (f" ({facts})" if facts else ""))
+        drop_tag = f" [Preis-Drop {_amount(h['_price_drop'][0], 'CHF')} → {_amount(h['_price_drop'][1], 'CHF')}]" if h.get("_price_drop") else ""
+        lines.append(f"{total} – {h['title'][:60]}{drop_tag}" + (f" ({facts})" if facts else ""))
     if n > 3:
         lines.append(f"… und {n - 3} weitere")
     db.add_app_notice(search["id"], title, "\n".join(lines), f"{public}/search/{search['id']}" if public else None)
