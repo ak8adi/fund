@@ -8,3 +8,8 @@ Dieses Projekt wird abwechselnd mit Claude Code und Antigravity bearbeitet. Dami
 3. Kurz und konkret, Dateinamen nennen. Keine Geheimnisse, Tokens, Passwörter, Hostnamen, IP-Adressen oder personenbezogene Daten ins Protokoll (das Projekt-Protokoll wird nach GitHub gepusht; Infrastruktur-Details gehören nur in `../PROTOKOLL.md`, das nicht versioniert ist).
 4. Jede Änderung wird am Konzept in `PROTOKOLL.md` (Abschnitt "Konzept") gemessen. Was nicht dazu passt, zuerst besprechen.
 5. `PROGRESS.md`/`README.md` werden nicht mehr als Verlauf gepflegt; der Verlauf steht nur noch in `PROTOKOLL.md`.
+
+## Masterplan-Schritt-Modus («arbeite einen schritt weiter»)
+- Schreibt der Nutzer «arbeite einen schritt weiter», lies zuerst `~/Projekte/MASTERPLAN.md`, `~/Projekte/PROTOKOLL.md`, `PROTOKOLL.md` und `AGENTS.md` des Zielprojekts.
+- Wähle den ersten `[ ] OFFEN`-Schritt (bzw. führe einen offenen `[~] IN_ARBEIT`-Schritt zu Ende), markiere ihn als `[~] IN_ARBEIT` und arbeite **ohne Rückfrage exakt nur diesen einen Schritt** ab (inkl. Backup vor DB-Änderung, Tests/Builds, ggf. Neustart, Commit & SSH-Push, `PROTOKOLL.md` und `[x] ERLEDIGT` in `~/Projekte/MASTERPLAN.md`).
+- Danach sofort stoppen (keinen zweiten Schritt starten) und im Chat extrem kurz antworten (**Gemacht**, **Nicht gemacht / Offen** mit dem nächsten offenen Schritt).
